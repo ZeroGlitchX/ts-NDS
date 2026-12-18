@@ -68,7 +68,7 @@
   </g>
   <text x="48" y="222" class="label">DS HARDWARE TARGET</text>
   <path d="M335 216H860" stroke="#cfd1e3" stroke-width="2"/>
-  <text x="1200" y="222" class="code" text-anchor="end">Milestone 9 · DS mode</text>
+  <text x="1200" y="222" class="code" text-anchor="end">v1.0.0 · DS mode</text>
   <g transform="translate(48 244)">
     <rect width="364" height="160" rx="16" fill="white" stroke="#d7d8e8" stroke-width="2"/>
     <path class="icon" transform="translate(23 22)" d="M1 4h26v21H1z M6 4v5h16V4 M6 25v-5h16v5 M10 21v4m4-4v4m4-4v4"/>

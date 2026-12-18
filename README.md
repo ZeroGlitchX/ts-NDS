@@ -1,6 +1,6 @@
 # ts-NDS · Nintendo DS
 
-**Milestone 9 · Performance and compatibility** for the original Nintendo DS (NTR-001), written in strict TypeScript. A worker runs both processors, drives two 256 × 192 screens and mixes stereo audio. Play the generated **Star Relay** test card with a stylus, keyboard or gamepad. Retail support is experimental. Some games still run slowly or require extra hardware. See the [compatibility table](#compatibility) and [build record](docs/TECHNICAL.md#milestone-9-verification).
+ts-NDS emulates the original Nintendo DS (NTR-001) in strict TypeScript. A worker runs both processors, drives two 256 × 192 screens and mixes stereo audio. Play the generated **Star Relay** test card with a stylus, keyboard or gamepad. Retail support is experimental. Some games still run slowly or require extra hardware. See the [compatibility table](#compatibility) and [v1.0.0 release notes](docs/RELEASE.md).
 
 [Play Star Relay](#play-star-relay) · [Controls](#try-the-controls) · [3D test](#check-3d-rendering) · [Audio](#check-sound-and-microphone) · [Boot test](#check-card-boot-and-touch) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
 
@@ -8,7 +8,7 @@
 
 The two 256 × 192 LCDs share one recessed frame with a thin silver divider. The lower screen accepts stylus input. Both shoulder buttons sit on the front above the D-pad and face buttons.
 
-## Build and open
+## Build from source
 
 Use Node.js 22 and npm. The generated test needs no external game, BIOS or firmware files.
 
@@ -52,6 +52,8 @@ The FPS columns measure frames delivered by offline desktop Chrome during startu
 The [cutscene measurements](docs/TECHNICAL.md#cutscene-and-title-checks) cover the title screen and the openings of Chinatown Wars, Final Fantasy III and Heroes of Mana. Heavy scenes can still run below full speed. The browser can briefly lengthen or shorten playback using overlapping samples to reduce gaps. The emulated mixer retains its original timing.
 
 In three 600-frame runs per build, median delivery rose from 33.14 to 36.42 FPS in the opening fight in Dawn of Sorrow and from 49.46 to 51.92 FPS during the Chinatown Wars plane sequence. Both still fall short of 59.83 FPS. Audio can sound repetitive during slowdown. The [performance audit](docs/POTENTIAL_OPTIMIZATIONS.md#graphics-and-scheduling) includes inputs, timing distributions and replay checks.
+
+To help improve speed, see the [reproducible benchmarks](docs/POTENTIAL_OPTIMIZATIONS.md#graphics-and-scheduling) and [V8 retest checklist](docs/POTENTIAL_OPTIMIZATIONS.md#retesting-after-a-v8-update). Include browser and CPU details, the tested scene, input sequence, frame times and replay results with performance contributions.
 
 **Golden Sun — Dark Dawn** reached character naming after a fix for an [ARM9 read after DMA3FILL](docs/TECHNICAL.md#per-cpu-devices). Later gameplay is untested.
 

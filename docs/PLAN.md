@@ -110,4 +110,4 @@ The browser sound test also passed a hands-on playback check.
 
 **Exit check** — Publish a compatibility table with measured limits, a reproducible build record and an artifact digest. Verify any published standalone download separately.
 
-**Local verification** — The [compatibility table](../README.md#compatibility) and [build record](TECHNICAL.md#milestone-9-verification) include offline Chrome readings and the artifact digest. The external test card passed all 23 checks. A fresh source export produced the same standalone bytes. Physical input checks, independent DS captures and verification of any future public download remain open.
+**Local verification** — The [compatibility table](../README.md#compatibility) and [build record](TECHNICAL.md#milestone-9-verification) include offline Chrome readings and the artifact digest. The external test card passed all 23 checks. A fresh source export produced the same standalone bytes. The [v1.0.0 release notes](RELEASE.md) record the standalone build and its limits. Physical input checks and independent DS captures remain open.
