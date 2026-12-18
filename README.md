@@ -1,5 +1,7 @@
 # ts-NDS · Nintendo DS
 
+**[Download ts-NDS.html](https://github.com/ZeroGlitchX/ts-NDS/releases/latest/download/ts-NDS.html)** · [v1.0.0 release](https://github.com/ZeroGlitchX/ts-NDS/releases/tag/v1.0.0)
+
 ts-NDS emulates the original Nintendo DS (NTR-001) in strict TypeScript. A worker runs both processors, drives two 256 × 192 screens and mixes stereo audio. Play the generated **Star Relay** test card with a stylus, keyboard or gamepad. Retail support is experimental. Some games still run slowly or require extra hardware. See the [compatibility table](#compatibility) and [v1.0.0 release notes](docs/RELEASE.md).
 
 [Play Star Relay](#play-star-relay) · [Controls](#try-the-controls) · [3D test](#check-3d-rendering) · [Audio](#check-sound-and-microphone) · [Boot test](#check-card-boot-and-touch) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
@@ -7,6 +9,10 @@ ts-NDS emulates the original Nintendo DS (NTR-001) in strict TypeScript. A worke
 ![Silver upright ts-NDS with a continuous mountain and lake scene on two screens, front L and R buttons and a side panel](docs/console.jpg)
 
 The two 256 × 192 LCDs share one recessed frame with a thin silver divider. The lower screen accepts stylus input. Both shoulder buttons sit on the front above the D-pad and face buttons.
+
+## Play offline
+
+Open the downloaded HTML file in a modern browser. Choose **Load card** or drop your own uncompressed `.nds` file onto the console. No installation, server, BIOS or firmware files are required for direct boot. To try the emulator without a retail card, [generate Star Relay](#play-star-relay) from source.
 
 ## Build from source
 
@@ -19,7 +25,7 @@ npm run build
 
 Open `dist/ts-NDS.html` directly in a browser. This portable file works offline and includes the artwork, controls, [font and license](assets/press-start-2p-LICENSE.txt). The same page is at `dist/app/index.html`. For development, run `npm run build:preview` and open [index.html](index.html).
 
-Select **Load card** or drop one raw `.nds` file. The browser checks the header, validates both programs and runs one frame in a separate worker before replacing the current session. DS-compatible enhanced cards use DS mode. DSi-only cards are rejected. If a running card reaches an unsupported operation, the last completed image stays visible with a diagnostic.
+The browser checks the header, validates both programs and runs one frame in a separate worker before replacing the current session. DS-compatible enhanced cards use DS mode. DSi-only cards are rejected. If a running card reaches an unsupported operation, the last completed image stays visible with a diagnostic.
 
 - **Pause** silences the game and freezes the displays. **Resume** continues without catching up to the wall clock. Opening Controls or Gamepad setup and hiding the page also suspend play.
 - **Reset** restarts the card with its stored cartridge save and preserves a manual pause.
