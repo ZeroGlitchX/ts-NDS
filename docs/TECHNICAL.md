@@ -20,7 +20,7 @@ Use the following sources to separate product specifications, component behavior
 
 ## Preview boundary
 
-The browser uses [card inspection](../src/card.ts) and [button and stylus samples](../src/inputState.ts). The headless [machine](../src/machine.ts) runs the generated test separately in Node. [Standby art](../src/standby.ts) draws *Valley lights* once and splits it across the two native canvases. The [host](../src/main.ts) supplies a stereo test through Web Audio. Neither operation advances machine time. The diagram in the README labels the target hardware separately from these preview features.
+The browser uses [card inspection](../src/card.ts) and [button and stylus samples](../src/inputState.ts). The headless [machine](../src/machine.ts) runs the generated test separately in Node. The preview decodes [*Valley Lights*](../assets/standby.webp) once, draws the two halves at native resolution, then enables the stylus so Clear restores the lower half. The [host](../src/main.ts) supplies a stereo test through Web Audio. Neither operation advances machine time. The diagram in the README labels the target hardware separately from these preview features.
 
 [Controller profiles](../src/gamepads.ts) map browser button and axis codes to positive host bits. [Setup](../src/padSetup.ts) edits a draft until Apply. [Input](../src/input.ts) merges independent keyboard, pointer and gamepad sources so releasing one source leaves another held. [Stylus handling](../src/stylus.ts) accepts one owner until release, cancellation or focus loss. All settings use the `ts-nds:` prefix. A storage failure leaves the session usable.
 
@@ -30,9 +30,9 @@ Read the NTR header as little-endian data. Title and code start at `0x00` and `0
 
 [Generated fixtures](../tests/fixture.mjs) require no logo or firmware. The current check requires nonempty program extents starting outside the 512-byte header and ending inside the file. It accepts trimmed files. The direct-entry loader additionally checks both program destinations and entries before copying either binary. RAM sizes come from the board profile.
 
-## Proposed machine model
+## Machine model
 
-The core compiles as strict TypeScript without DOM types. The following table describes the full hardware target. The [Milestone 1 experiment](#first-experiment) defines the implemented subset. Use separate CPU state, address decoding and bus arbitration. The ARM7 instruction set overlaps the GBA project. Its DS peripherals, interrupts, reset environment and clocks require their own tests. Share instruction semantics only where the architecture versions agree.
+The core compiles as strict TypeScript without DOM types. The following table describes the full hardware target. The [processor model](#processors-and-memory) describes the implemented subset. Use separate CPU state, address decoding and bus arbitration. The ARM7 instruction set overlaps the GBA project. Its DS peripherals, interrupts, reset environment and clocks require their own tests. Share instruction semantics only where the architecture versions agree.
 
 | Owner | Initial model and test points |
 | --- | --- |
@@ -66,13 +66,11 @@ Run `npm run trace` to execute the [generated programs](../tests/exchange.mjs) a
 | ARM9 | `0x4000` | `0x02000000` | 72 bytes | `0x0200003C` |
 | ARM7 | `0x8000` | `0x03800000` | 56 bytes | `0x03800030` |
 
-Both CPUs can access the 4 MiB main RAM window. Only ARM7 can access the private 64 KiB window. Programs must fit wholly within one implemented window, have distinct destination ranges and contain a complete instruction at the entry address. Address arithmetic stays wide while checking ranges. RAM mirrors, shared bank assignment and other execution regions remain for Milestone 2.
+Both CPUs can access the 4 MiB main RAM window. Only ARM7 can access the private 64 KiB window. Programs must fit wholly within one implemented window, have distinct destination ranges and contain a complete instruction at the entry address. Address arithmetic stays wide while checking ranges. The loader accepts the primary RAM ranges only. CPU accesses after loading follow the runtime mirrors and WRAM assignment.
 
-`Machine.directEntry` bypasses the firmware. Both register files start with R0–R14 zero and CPSR `0xD3` (Supervisor, ARM state, IRQ and FIQ masked). PC comes from each header descriptor. RAM starts cleared, both FIFOs start empty and disabled, and caches and TCM are absent. Cold reset will require separate verification.
+`Machine.directEntry` bypasses the firmware. Both register files start with R0–R14 zero and CPSR `0xD3` (Supervisor, ARM state, IRQ and FIQ masked). PC comes from each header descriptor. RAM starts cleared, both FIFOs start empty and disabled, and the ARM9 MPU, caches and TCM start disabled. WRAMCNT starts at 3 for these probes. Cold reset will require separate verification.
 
-The [ARM interpreter](../src/arm.ts) supports AL, EQ and NE, signed branch displacements, immediate MOV, ADD and TST, and aligned immediate-offset LDR, STR, LDRH and STRH without writeback. Register operands see PC plus eight. Unsupported execution stops with the CPU, tick, address and instruction when fetched.
-
-The [IPC ports](../src/ipc.ts) expose two directed 16-word queues. Each side sees its own send depth and the other side’s outgoing words as input. The probe uses polling. Interrupt delivery, byte accesses and other I/O registers remain unimplemented.
+The polling programs use ARM instructions with rotated immediates, conditions, branches and word and halfword transfers. Register operands see PC plus eight. The [IPC ports](../src/ipc.ts) expose two directed 16-word queues. Each side sees its own send depth and the other side’s outgoing words as input. Other probes exercise the [interrupt paths](#per-cpu-devices).
 
 1. Both CPUs set IPCFIFOCNT bit 15 at `0x04000184`. ARM7 signals readiness through IPCSYNC at `0x04000180`.
 2. ARM9 waits for the ready nibble, then writes 41 to IPCFIFOSEND at `0x04000188`.
@@ -85,21 +83,80 @@ The [IPC ports](../src/ipc.ts) expose two directed 16-word queues. Each side see
 
 | Tick | CPU | Operation | ARM9 → ARM7 | ARM7 → ARM9 |
 | --- | --- | --- | --- | --- |
-| 8 | ARM7 | Write `0x0100` to IPCSYNC | 0 | 0 |
-| 13 | ARM9 | Send 41 | 1 | 0 |
-| 24 | ARM7 | Receive 41 | 0 | 0 |
-| 28 | ARM7 | Send 42 | 0 | 1 |
-| 33 | ARM9 | Receive 42 | 0 | 0 |
-| 35 | ARM9 | Write 42 to result RAM | 0 | 0 |
+| 10 | ARM7 | Write `0x0100` to IPCSYNC | 0 | 0 |
+| 23 | ARM9 | Send 41 | 1 | 0 |
+| 34 | ARM7 | Receive 41 | 0 | 0 |
+| 40 | ARM7 | Send 42 | 0 | 1 |
+| 54 | ARM9 | Receive 42 | 0 | 0 |
+| 60 | ARM9 | Write 42 to result RAM | 0 | 0 |
 
-The scheduler selects the earliest ready CPU, with ARM9 first on equal ticks. One ARM9 instruction occupies one model tick, and one ARM7 instruction occupies two. A fetch and its data transfer share a timestamp and appear in execution order. `machine.tick` is the next scheduling deadline. The probe ends after both CPUs execute a self-branch. These timestamps establish a deterministic baseline. Pipeline costs, memory waits and actual hardware arbitration are still open.
+The table shows the [Milestone 2 scheduler](#milestone-2-verification). The probe finishes at tick 66 after both CPUs execute their terminal self-branches.
 
 ### Milestone 1 verification
+
+Historical baseline at `be7d525`. The first scheduler charged one tick per ARM9 instruction and two per ARM7 instruction.
 
 - Node 22.22.1 on Linux. `npm run trace` completed the normal exchange at tick 36 with both FIFOs empty, 37 ARM9 fetches, 18 ARM7 fetches and 22 data transfers. Setting ARM9’s control word to zero left ARM7 waiting for the request at tick 100,000. The result remained zero.
 - Independently assembled the two probe instruction lists with Clang 21.1.8 targeting `arm-none-eabi`, with `-mcpu=arm946e-s` and `-mcpu=arm7tdmi` respectively. The two relocation-free text sections matched the generated program bytes, including their literal pools. Clang is optional for this cross-check.
 - [Machine tests](../tests/machine.test.mjs) compare complete repeated traces. Changing the guest operands to 99 and 7 gives 106. Other probes cover conditional execution, partial stores, invalid entry points and fault diagnostics. [IPC tests](../tests/ipc.test.mjs) cover directional status, disabled behavior, ring wrap, error acknowledgment and queue flush.
 - `npm run verify` passed strict browser and headless type checks, 31 tests and both offline browser entry points. The portable HTML remained byte-identical to the Milestone 0 preview. No commercial software, boot firmware or physical timing measurements were involved.
+
+## Processors and memory
+
+The [interpreter](../src/arm.ts) and [register banks](../src/armState.ts) adapt instruction semantics from ts-GBA to the two DS processors. The GBA memory map and firmware services stay outside this model. Decode against Arm [DDI 0100I](https://documentation-service.arm.com/static/5f8dacc8f86e16515cdb865a), chapters A2–A7. Compare ARM7 behavior with [DDI 0210C](https://documentation-service.arm.com/static/5f4786a179ff4c392c0ff819), chapter 2.
+
+- Both cores implement ARM and Thumb arithmetic, shifts, conditional execution, memory transfers, long multiplies, branch and exchange, privileged status transfers, banked registers and exception entry and return. A blocked data transfer keeps the fetched opcode. IRQ sampling waits for the next instruction boundary.
+- ARM9 adds CLZ, BLX, load-to-PC interworking, LDRD and STRD, saturating arithmetic with sticky Q and signed DSP multiplies. The [CPU tests](../tests/arm.test.mjs) exercise negative products, intermediate saturation and differences in base register writeback. ARM7 takes the undefined vector for the tested ARM9-only encodings.
+- [CP15](../src/cp15.ts) covers identification, control, vector selection, eight prioritized protection regions, access permissions, cache attributes and maintenance, TCM mapping and wait for interrupt. A denied access enters prefetch or data abort. See Arm [DDI 0201D](https://documentation-service.arm.com/static/5e8e3ee588295d1e18d3aa82), chapters 2–5. Other coprocessor operations take the undefined vector.
+
+The [memory tests](../tests/memory.test.mjs) enable the MPU and caches explicitly. Four-way caches use 32-byte lines, allocate on read and bypass on write miss. A dirty data line stays private until cleaned or evicted. A DMA write can leave an older CPU copy until invalidation. The test copies the same word by DMA before and after cleaning, then invalidates the destination. ARM9-only TCM bypasses main RAM arbitration. DMA sees backing memory. Replacement uses deterministic round-robin. Lockdown, random replacement, write-buffer latency and per-beat line fills remain open.
+
+### Per-CPU devices
+
+The [bus](../src/bus.ts) decodes main RAM mirrors, shared work RAM and ARM7 private mirrors separately from the direct-entry loader. The two 16 KiB shared banks retain their bytes across assignment changes. With neither bank assigned to ARM7, its private RAM also mirrors into the lower WRAM window. An unmapped ARM9 window stops the probe for diagnosis. This does not model electrical open-bus behavior.
+
+Use [GBATEK](https://problemkaputt.de/gbatek.htm) sections DS Memory Control, DS DMA Transfers, DS Interrupts, DS Maths, DS Inter Process Communication and DS Power Control for the following DS-specific register behavior. These are community references. The [device tests](../tests/devices.test.mjs) provide software regression checks.
+
+| Register group | Observable behavior |
+| --- | --- |
+| `WRAMCNT` at `0x04000247` and `WRAMSTAT` at `0x04000241` | ARM9 selects all four assignments. ARM7 reads the assignment. |
+| `DMA0–3` from `0x040000B0` | Each CPU has four independent channels. A read and a write take separate slots. Sources and destinations advance according to the control fields. A stalled write retains its data. Repeat, destination reload, IRQ and ARM9 fill registers are tested. External start events can be signaled through `triggerDma`. LCD, card and geometry triggers belong to their respective milestones. |
+| `TM0–3` from `0x04000100` | Each CPU has four 16-bit timers with reload, prescaling, overflow chaining and interrupt requests. One base clock is two ticks. |
+| `IME`, `IE`, `IF` at `0x04000208/210/214` | A pending request survives masking. Writing a one acknowledges that bit. FIFO empty and receive-ready interrupt conditions latch on rising edges, including enabling an already true condition. IPCSYNC also requires peer enable. |
+| ARM7 `HALTCNT` and ARM9 `MCR p15,0,Rd,c7,c0,4` | ARM7 wakes on enabled pending requests. The ARM9 wait also requires IME. CPSR.I independently controls vector entry. Device deadlines advance while both processors wait. |
+| ARM9 `DIVCNT` and `SQRTCNT` at `0x04000280/2B0` | Operand and control writes restart the corresponding operation. Division takes 36 or 68 model ticks and integer square root takes 26. BigInt keeps 64-bit operands exact. Tests include signed overflow, divide by zero and values immediately below a perfect square. |
+
+### Milestone 2 verification
+
+`npm run timing` runs three [generated probes](../tests/timing.mjs). The harness seeds registers and I/O before tracing. The first observable guest event in each run is tick zero. At a common tick the scheduler applies math and timer deadlines, then serves a waiting master first or ARM9 on a fresh tie. Active DMA takes its owner's slot in channel priority order. Trace order breaks ties within a tick.
+
+| Probe | Expected events in the software model |
+| --- | --- |
+| `conflict` | ARM9 fetches and stores 42 at tick 0. ARM7 fetches from private RAM at tick 0, waits for main RAM and reads 42 at tick 4 without a second fetch. |
+| `masked` | ARM7 reads pending IF bit 18 at tick 0. It enables IE at tick 4 and IME at tick 6, then vectors to `0x18` at tick 8. The FIFO word remains unread. |
+| `ownerDma` | ARM9 enables a four-word fill at tick 0. DMA reads and writes alternate from tick 2 to 16. ARM7 increments its register three times while ARM9 waits until tick 18 to fetch again. |
+
+A main RAM request currently reserves two ticks. A single instruction can reserve a burst and its transactions share an issue timestamp. Branches, loads, register shifts and multiplies have additional instruction costs. This is an arbitration model. It still needs physical measurements for pipeline overlap, memory wait states, cache refill costs, DMA startup, prescaler phase and interrupt latency.
+
+For repeatability, save the ordered model events to an ignored file. The comparison command also accepts a normalized instrument capture.
+
+```sh
+mkdir -p traces
+npm run --silent timing -- --json > traces/model.json
+npm run timing -- traces/model.json
+```
+
+For a hardware comparison, record the board revision, initial registers, memory map, cache state and measurement clock alongside an independent trace. Normalize to the same three probes, units, starting event and order. Each JSON entry contains `probe`, `tick`, `cpu`, `dma` (channel or null), `kind`, `address`, `width`, `value` and `until` (stall deadline or null). An exception event records the vector and new CPSR. The tool reports the first mismatch and exits with failure. A model replay checks determinism only.
+
+- `npm run verify` passed both strict TypeScript checks, 72 tests and both offline Chrome entry points. Before the standby asset change, the portable HTML matched the silver preview at `be7d525` byte for byte.
+- `npm run trace` produced 28 ARM9 and 19 ARM7 instruction fetches, 19 data transfers and result 42 at tick 60. Both programs reached their terminal loops by tick 66. The disabled sender still timed out at tick 100,000.
+- The 33-event timing replay matched a fresh run. A deliberate one-tick difference failed comparison at the changed event. Clang 21 targeting `arm946e-s` independently checked representative ARM9 instruction encodings. No instrumented NTR-001 result was available for comparison.
+
+## Standby artwork verification
+
+The [master PNG](../assets/standby.png) combines the original native canvas pixels without the shell, separator, prompt or display filters. Both 256 × 192 halves of the PNG and the initial lossless WebP matched the original rendered canvases in offline Chrome. The [optional export](../scripts/build-art.mjs) checks size and decoded pixels before replacing the WebP.
+
+The preview bundle imports the WebP as a data URL so a local file can read back the canvas for stylus clearing. The standalone build carries that same URL. [Browser tests](../tests/preview.mjs) verify that both bundles contain the exact WebP once, compare each LCD with its source rows and check that drawing and clearing leave the upper LCD untouched. The expected pixels come from the current WebP, so contributors can choose a different compression level. See [artwork instructions](../README.md#standby-artwork).
 
 ## Preview verification
 
@@ -109,4 +166,4 @@ Node 22.22.1 and Chrome 159.0.8154.58 on Linux, Milestone 0.
 - `npm run inspect -- roms` accepted all 28 local NTR headers. Only the first 512 bytes and file length were inspected. No commercial program ran. Local media is optional and excluded from the repository.
 - Render the [system diagram](../assets/nds-architecture.svg) at README width. Check labels against their card boundaries, confirm local links and keep the editable SVG outside the HTML payload.
 
-There is no claim of CPU, timing, commercial game or firmware compatibility at this stage. The tests simulate browser gamepads and issue a Web Audio playback request. Physical input, audible output and real DS measurements remain open.
+The preview does not run commercial games or boot firmware. The tests simulate browser gamepads and issue a Web Audio playback request. Physical input, audible output and real DS measurements remain open.

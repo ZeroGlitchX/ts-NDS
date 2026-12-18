@@ -1,8 +1,8 @@
 # ts-NDS · Nintendo DS
 
-**Milestone 1 · First ARM9 and ARM7 exchange** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core runs two generated ARM programs and traces their messages. The browser still previews the console, stylus, controllers and card headers. **This build does not run games yet.**
+**Milestone 2 · Processors, memory and time** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core runs generated ARM and Thumb programs on two processors. It traces shared memory, messages, DMA and interrupt entry. The browser still previews the console, stylus, controllers and card headers. **This build does not run games yet.**
 
-[Controls](#try-the-controls) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
+[Controls](#try-the-controls) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
 
 ![Silver upright ts-NDS with a continuous mountain and lake scene on two screens, front L and R buttons and a side panel](docs/console.jpg)
 
@@ -21,6 +21,15 @@ Open `dist/ts-NDS.html` directly in a browser. This portable file works offline 
 
 **Load card** or drop a raw `.nds` file. The preview reads only its first 512 bytes and checks the header checksum and both program ranges against the file length. It recognizes the DS portion of enhanced cards and rejects DSi-only software. A failed replacement keeps the previous selection. **Eject** clears the preview. These checks do not verify the program contents.
 
+## Standby artwork
+
+*Valley Lights* is a single **256 × 384** image. The upper screen shows rows 0–191 and the touch screen shows rows 192–383. The silver divider belongs to the shell, so leave it out of the image.
+
+- To adjust compression, export [the PNG master](assets/standby.png) as [`assets/standby.webp`](assets/standby.webp) in GIMP or another editor. Keep the dimensions unchanged.
+- To replace the scene, update both files and the canvas descriptions in [index.html](index.html). With ImageMagick 7 and WebP support installed, `npm run build:art` can regenerate a lossless WebP from the PNG. **This command overwrites the WebP.**
+
+Run `npm run build` after changing the WebP. Both the development preview and the portable HTML embed its exact bytes. Normal builds need no image tools and leave both files untouched. Run `npm run test:browser` to check the two halves and stylus clearing offline.
+
 ## Trace the first exchange
 
 Run `npm run trace` after installing dependencies. The [test card](tests/exchange.mjs) is generated in memory. No ROM file is required.
@@ -30,7 +39,11 @@ Run `npm run trace` after installing dependencies. The [test card](tests/exchang
 3. ARM9 stores 42 at `0x02001000`. Both message queues finish empty.
 4. The command repeats with ARM9’s FIFO disabled. This time the request never arrives, and ARM7 times out after 100,000 model ticks with the result still zero.
 
-Every line of the [transaction trace](docs/TECHNICAL.md#reading-the-trace) identifies the CPU, instruction, memory access and queue depths. Timing is provisional.
+Every line of the [transaction trace](docs/TECHNICAL.md#reading-the-trace) identifies the CPU, instruction, memory access and queue depths. The reply arrives at tick 54 and the probe finishes at tick 66 in the current model.
+
+## Check processor timing
+
+Run `npm run timing` to see three [small programs](tests/timing.mjs) compete for RAM, deliver a masked FIFO interrupt and keep ARM7 running during ARM9 DMA. Each run uses fresh memory and a bounded clock. The [measurement notes](docs/TECHNICAL.md#milestone-2-verification) describe the provisional timings and how to compare a capture. Physical DS timing remains unverified.
 
 ## Try the controls
 
@@ -50,7 +63,7 @@ Press a button on the controller, then open **Gamepad → Set up**. Use automati
 
 ![The ARM9 and ARM7 test programs share main memory and use two directional IPC queues. The current preview inspects cards, samples controls and provides two browser canvases and a sound test.](assets/nds-architecture.svg)
 
-The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [first CPU experiment](docs/TECHNICAL.md#first-experiment) exercises direct entry, a subset of ARM instructions and polling. The diagram also shows planned hardware.
+The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [headless machine](docs/TECHNICAL.md#processors-and-memory) models the two ARM versions, banked registers, ARM9 caches and protection, and separate timers, interrupts and DMA channels. The diagram also shows planned hardware.
 
 ## Save progress
 
@@ -63,8 +76,9 @@ Today the browser remembers theme, display, volume, mute and controller settings
 | `npm run typecheck` | Strict browser build and a separate check without DOM types for the machine, header parser and input logic |
 | `npm test` | Build, CPU and IPC regressions, card headers, input and gamepad profiles |
 | `npm run trace` | Dual-program exchange and expected timeout with the sender disabled |
+| `npm run timing` | Shared RAM arbitration, IRQ delivery and DMA event order |
 | `npm run test:browser` | Both entry points offline using Playwright and installed Google Chrome |
-| `npm run verify` | All of the above |
+| `npm run verify` | Type checks, build, unit tests including the exchange and timing probes, then offline browser checks |
 | `npm run inspect -- path/to/library` | Optional read-only check of a file or a directory of local cards. Defaults to `roms/`. |
 
 Keep personal media and firmware in their ignored directories. The tests generate their own headers. No game files, firmware or save data are bundled.

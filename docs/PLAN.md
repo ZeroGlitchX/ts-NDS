@@ -7,7 +7,7 @@
 ## 0. Console and scope
 
 - [x] Protect local media and firmware. Build an independent strict TypeScript project and one portable HTML page.
-- [x] Stack two 256 × 192 screens in one silver portrait shell with a thin divider and front L/R buttons. Keep the touch sensor on the lower LCD. Exercise the four face buttons, both shoulders, Start, Select, directions and diagonals.
+- [x] Stack two 256 × 192 screens in one silver portrait shell with a thin silver divider and front L/R buttons. Keep the touch sensor on the lower LCD. Exercise the four face buttons, both shoulders, Start, Select, directions and diagonals.
 - [x] Check profile selection, raw axes, guided tests, remapping, Apply, Cancel, reconnect, blocked access, keyboard focus and simultaneous stylus input.
 - [x] Test header checks, invalid replacement, eject, speaker test, saved settings, both themes and the [architecture diagram](../assets/nds-architecture.svg).
 
@@ -20,14 +20,18 @@
 
 **Exit check** — ARM9 sends 41. ARM7 receives it and returns 42. ARM9 writes 42 to the agreed RAM word. A disabled sender must time out at a named step. Repeat in Node with no browser dependency.
 
-**Verified** — Node 22.22.1, generated direct entry. `npm run trace` recorded 55 instruction fetches and 22 data transfers. ARM9 wrote 42 at tick 35 and reached its self-loop at tick 36. The disabled sender timed out at tick 100,000 with ARM7 waiting for the request and result RAM unchanged. Repeated positive runs produced identical traces. [The verification record](TECHNICAL.md#milestone-1-verification) separates these model ticks from hardware timing.
+**Verified** — Milestone 1 baseline at `be7d525`, Node 22.22.1, generated direct entry. `npm run trace` recorded 55 instruction fetches and 22 data transfers. ARM9 wrote 42 at tick 35 and reached its self-loop at tick 36. The disabled sender timed out at tick 100,000 with ARM7 waiting for the request and result RAM unchanged. Repeated positive runs produced identical traces. [The verification record](TECHNICAL.md#milestone-1-verification) separates these model ticks from hardware timing.
 
 ## 2. Processors, memory and time
 
-- [ ] Complete ARMv4T on ARM7 and the ARMv5TE extensions on ARM9 including exception entry, banked registers, Thumb transitions, saturation and DSP operations. Test CP15, caches, protection and tightly coupled memory.
-- [ ] Add per-CPU bus maps, shared WRAM assignment, contention, independent DMA, timers, interrupts, division, square root and halt/wake. Preserve same-tick ordering in traces.
+- [x] Implement ARMv4T on ARM7 and the ARMv5TE extensions on ARM9 including exception entry, banked registers, Thumb transitions, saturation and DSP operations. Test CP15, caches, protection and tightly coupled memory.
+- [x] Add per-CPU bus maps, shared WRAM assignment, contention, independent DMA, timers, interrupts, division, square root and halt/wake. Preserve same-tick ordering in traces.
 
 **Exit check** — Exercise a conflicting RAM access, a masked FIFO interrupt and a DMA transfer that delays only its owner. Match an instrumented hardware trace before claiming exact timing.
+
+**Model checks passed** — [Milestone 2 verification](TECHNICAL.md#milestone-2-verification) covers the three exit scenarios and the original exchange. The reply is still 42. The additional wait and instruction costs move completion to tick 66.
+
+- [ ] Compare the model with an instrumented retail DS trace. Pipeline costs, cache line fills, bus waits and exact interrupt edges still need calibration.
 
 ## 3. Two native images
 

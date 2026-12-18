@@ -59,6 +59,8 @@ test("entry is independent of load address and adjacent programs can share main 
     machine.step();
     assert.equal(machine.arm9.r[1], 0x8000);
     machine.step();
+    assert.equal(machine.arm7.pc, main + 72); // lost the first grant
+    machine.runUntil(m => m.arm7.pc === main + 76, 10);
     assert.equal(machine.arm7.r[0], 0x04000180);
 });
 
@@ -71,23 +73,23 @@ test("two real ARM programs exchange one request and reply in reproducible order
     assert.equal(machine.arm9.r[1], 42);
     assert.equal(machine.bus.ipc.depth(9), 0);
     assert.equal(machine.bus.ipc.depth(7), 0);
-    assert.equal(machine.tick, 36);
+    assert.equal(machine.tick, 66);
     const second = [];
     runExchange(exchangeCard(), e => second.push(e));
     assert.deepEqual(second, events);
     const fetches = events.filter(e => e.kind === "fetch");
-    assert.equal(fetches.length, 55);
-    assert.equal(events.length, 77);
+    assert.equal(fetches.length, 47);
+    assert.equal(events.length, 66);
     assert.deepEqual(fetches.slice(0, 3).map(e => [e.tick, e.cpu, e.pc, e.opcode]), [
-        [0, 9, main, 0xe59f0038], [0, 7, wram, 0xe59f002c], [1, 9, main + 4, 0xe3a01902]
+        [0, 9, main, 0xe59f0038], [0, 7, wram, 0xe59f002c], [4, 9, main + 4, 0xe3a01902]
     ]);
     const messages = events.filter(e => [0x04000188, 0x04100000, resultAddress].includes(e.address));
     assert.deepEqual(messages.map(e => [e.tick, e.cpu, e.kind, e.width, e.value, e.from9, e.from7]), [
-        [13, 9, "write", 32, 41, 1, 0],
-        [24, 7, "read", 32, 41, 0, 0],
-        [28, 7, "write", 32, 42, 0, 1],
-        [33, 9, "read", 32, 42, 0, 0],
-        [35, 9, "write", 32, 42, 0, 0]
+        [23, 9, "write", 32, 41, 1, 0],
+        [34, 7, "read", 32, 41, 0, 0],
+        [40, 7, "write", 32, 42, 0, 1],
+        [54, 9, "read", 32, 42, 0, 0],
+        [60, 9, "write", 32, 42, 0, 0]
     ]);
     assert.equal(messages.at(-1).address, resultAddress);
     assert.equal(messages.at(-1).pc, main + 0x38);
@@ -116,11 +118,11 @@ test("disabled sender reaches the named 100,000 tick timeout without publishing 
     assert.equal(machine.bus.peekWord(9, resultAddress), 0);
 });
 
-test("unsupported instructions and unmapped transfers stop at the offending CPU and PC", () => {
+test("BX to unmapped code and unmapped transfers identify the offending CPU and PC", () => {
     const bad = Machine.directEntry(fixture({ code9: [0xeafffffe], code7: [0xe12fff10] }));
-    assert.throws(() => bad.runUntil(() => false, 5),
-        /ARM7 tick 0 PC 0x03800000 opcode 0xe12fff10 .*Unsupported ARM/);
-    assert.equal(bad.arm7.pc, wram);
+    assert.throws(() => bad.runUntil(() => false, 10),
+        /ARM7 tick 6 PC 0x00000000 fetch .*unmapped RAM/);
+    assert.equal(bad.arm7.pc, 0);
     const unmapped = Machine.directEntry(fixture({ code9: [0xe5901000] }));
     assert.throws(() => unmapped.step(), /ARM9 tick 0 PC 0x02000000 opcode 0xe5901000 .*unmapped RAM/);
 });

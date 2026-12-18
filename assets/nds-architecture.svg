@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1248 1118" width="1248" height="1118" role="img" aria-labelledby="title desc">
   <title id="title">Inside ts-NDS</title>
-  <desc id="desc">The headless ARM9 and ARM7 probe exchanges messages through two FIFOs and stores the result in main RAM. Browser controls, two canvases, card inspection and the sound test work in the preview.</desc>
+  <desc id="desc">The headless ARM9 and ARM7 cores share main RAM, exchange FIFO messages and have independent DMA, timer and interrupt controllers. Browser controls, two canvases, card inspection and the sound test work in the preview.</desc>
   <defs>
     <linearGradient id="night" x2="1" y2=".3">
       <stop stop-color="#10233f"/><stop offset="1" stop-color="#235b93"/>
@@ -68,7 +68,7 @@
   </g>
   <text x="48" y="222" class="label">DS HARDWARE TARGET</text>
   <path d="M335 216H860" stroke="#cfd1e3" stroke-width="2"/>
-  <text x="1200" y="222" class="code" text-anchor="end">Milestone 1 · ARM and IPC probe</text>
+  <text x="1200" y="222" class="code" text-anchor="end">Milestone 2 · CPU and bus model</text>
   <g transform="translate(48 244)">
     <rect width="364" height="160" rx="16" fill="white" stroke="#d7d8e8" stroke-width="2"/>
     <path class="icon" transform="translate(23 22)" d="M1 4h26v21H1z M6 4v5h16V4 M6 25v-5h16v5 M10 21v4m4-4v4m4-4v4"/>
@@ -84,7 +84,7 @@
     <text x="66" y="46" class="heading">ARM946E-S</text>
     <text x="23" y="82" class="body">ARM9 · about 67 MHz</text>
     <text x="23" y="108" class="body">Caches, TCM and MPU</text>
-    <text x="23" y="139" class="code">ARM subset · src/arm.ts</text>
+    <text x="23" y="139" class="code">ARMv5TE · src/cp15.ts</text>
     <path class="wire both" d="M182 165v34"/>
   </g>
   <g transform="translate(836 244)">
@@ -93,7 +93,7 @@
     <text x="66" y="46" class="heading">ARM7TDMI</text>
     <text x="23" y="82" class="body">ARM7 · about 33.5 MHz</text>
     <text x="23" y="108" class="body">64 KiB private work RAM</text>
-    <text x="23" y="139" class="code">ARM subset · src/arm.ts</text>
+    <text x="23" y="139" class="code">ARMv4T · src/arm.ts</text>
     <path class="wire both" d="M182 165v34"/>
   </g>
   <g transform="translate(48 590)">
@@ -126,9 +126,9 @@
   <rect x="48" y="448" width="1152" height="98" rx="16" fill="#213956"/>
   <path d="M624 468v58" stroke="#8881c2" stroke-width="2"/>
   <text x="76" y="489" class="heading light">Shared memory and IPC</text>
-  <text x="76" y="522" class="body" style="fill:#e4f2ff">4 MiB main RAM, two FIFOs · src/ipc.ts</text>
-  <text x="654" y="489" class="heading light">Event timing target</text>
-  <text x="654" y="522" class="body" style="fill:#e4f2ff">Bus grants, DMA, timers, LCD edges and IRQs</text>
+  <text x="76" y="522" class="body" style="fill:#e4f2ff">4 MiB RAM, 32 KiB shared WRAM, two FIFOs</text>
+  <text x="654" y="489" class="heading light">Model timing</text>
+  <text x="654" y="522" class="body" style="fill:#e4f2ff">Bus grants, DMA, timers and IRQs</text>
   <path d="M0 792H1248V1092Q1248 1118 1222 1118H26Q0 1118 0 1092Z" fill="#e0f1ee"/>
   <path d="M0 792H1248" stroke="#85bbb6" stroke-width="2" stroke-dasharray="8 7"/>
   <rect x="300" y="776" width="254" height="32" rx="16" fill="#185350"/>

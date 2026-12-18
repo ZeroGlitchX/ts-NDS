@@ -3,11 +3,10 @@ import { headerSize, inspectCard } from "./card.js";
 import { setupInput } from "./input.js";
 import { extKeyInput, keyInput, type Point } from "./inputState.js";
 import { setupStylus } from "./stylus.js";
-import { standby } from "./standby.js";
+import standby from "../assets/standby.webp";
 
 const consoleBody = document.querySelector<HTMLElement>(".handheld")!;
 const bottom = element<HTMLCanvasElement>("bottom");
-standby(element<HTMLCanvasElement>("top"), bottom);
 
 // Expose the input samples for the preview's register monitor, independent of rendering.
 let keys = 0, pen: Point | undefined;
@@ -17,7 +16,22 @@ function sample() {
 }
 sample();
 setupInput(held => { keys = held; sample(); });
-setupStylus(bottom, point => { pen = point; sample(); });
+
+// Embed the same WebP in both builds so file:// canvases permit pixel reads.
+const art = new Image();
+art.onload = () => {
+    const top = element<HTMLCanvasElement>("top");
+    if (art.naturalWidth !== top.width || art.naturalHeight !== top.height + bottom.height) {
+        report("Standby artwork must be 256 × 384 pixels.");
+        return;
+    }
+    top.getContext("2d")!.drawImage(art, 0, 0);
+    bottom.getContext("2d")!.drawImage(art, 0, -top.height);
+    // Capture the Clear button’s baseline only after the artwork loads.
+    setupStylus(bottom, point => { pen = point; sample(); });
+};
+art.onerror = () => report("Unable to load standby artwork.");
+art.src = standby;
 
 const theme = element("theme-toggle");
 function setTheme(dark: boolean) {

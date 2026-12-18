@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
 import { fixture } from "./fixture.mjs";
 
+const standby = "data:image/webp;base64," + await readFile("assets/standby.webp", "base64");
 const browser = await chromium.launch({ channel: "chrome" });
 const sizes = [[1440, 900], [1280, 720], [1024, 768], [768, 1024], [390, 844], [320, 640]];
 
@@ -53,8 +54,27 @@ async function verify(file) {
 
     const canvas = id => page.locator(id).evaluate(el => el.toDataURL());
     const read = name => page.locator(".handheld").getAttribute("data-" + name);
+    // Compare each screen with the checked-in WebP. Contributors can re-encode
+    // it at any quality without changing the PNG master or updating a fixed hash.
+    const expected = await page.evaluate(async url => {
+        const image = new Image();
+        image.src = url;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = 256;
+        canvas.height = 192;
+        const context = canvas.getContext("2d");
+        const half = y => {
+            context.clearRect(0, 0, 256, 192);
+            context.drawImage(image, 0, y, 256, 192, 0, 0, 256, 192);
+            return canvas.toDataURL();
+        };
+        return { size: [image.naturalWidth, image.naturalHeight], top: half(0), bottom: half(192) };
+    }, standby);
+    assert.deepEqual(expected.size, [256, 384]);
     const top = await canvas("#top"), lake = await canvas("#bottom");
-    assert.notEqual(top, lake);
+    assert.ok(top === expected.top, "Upper LCD must match rows 0–191 of the standby WebP");
+    assert.ok(lake === expected.bottom, "Touch LCD must match rows 192–383 of the standby WebP");
     const checkDivider = async () => {
         const finish = selector => page.locator(selector).evaluate(el => getComputedStyle(el).backgroundImage);
         const silver = await finish(".handheld");
@@ -135,6 +155,7 @@ async function verify(file) {
     assert.notEqual(await canvas("#bottom"), lake);
     assert.equal(await canvas("#top"), top);
     await page.click("#clear");
+    assert.equal(await canvas("#top"), top);
     assert.equal(await canvas("#bottom"), lake);
     await page.keyboard.down("a");
     await page.keyboard.down("s");
@@ -254,12 +275,16 @@ async function verify(file) {
     await page.keyboard.up("x");
     await held();
     assert.deepEqual(failures, []);
-    console.log(file, "passed offline layout, display, audio, media, keyboard, touch and gamepad tests");
+    console.log(file, "passed offline layout, standby art, display, audio, media, keyboard, touch and gamepad tests");
     await page.close();
 }
 
 try {
     console.log("Chrome", browser.version());
+    for (const bundle of ["dist/app.js", "dist/ts-NDS.html"]) {
+        const output = await readFile(bundle, "utf8");
+        assert.equal(output.split(standby).length - 1, 1, bundle + " must embed the original WebP once");
+    }
     for (const file of ["index.html", "dist/ts-NDS.html"]) await verify(file);
     assert.deepEqual(await readFile("dist/ts-NDS.html"), await readFile("dist/app/index.html"));
 } finally {
