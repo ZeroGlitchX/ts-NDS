@@ -1,3 +1,4 @@
+import { frameTicks } from "./video.js";
 import { Arm } from "./arm.js";
 import { Bus, busy, hex, type Trace } from "./bus.js";
 
@@ -69,6 +70,12 @@ export class Machine {
     }
 
     step() { this.schedule(Infinity); }
+
+    runFrame() {
+        const video = this.bus.video, frame = video.frame;
+        this.runUntil(() => video.frame !== frame, frameTicks * 2);
+        return video;
+    }
 
     runUntil(done: (machine: Machine) => boolean, budget = 100_000) {
         const end = this.tick + budget;

@@ -1,6 +1,6 @@
 # ts-NDS · Nintendo DS
 
-**Milestone 2 · Processors, memory and time** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core runs generated ARM and Thumb programs on two processors. It traces shared memory, messages, DMA and interrupt entry. The browser still previews the console, stylus, controllers and card headers. **This build does not run games yet.**
+**Milestone 3 · Two native images** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core runs generated ARM and Thumb programs on two processors. It renders two native displays and traces shared memory, messages, DMA and interrupt entry. The browser still previews the console, stylus, controllers and card headers. **This build does not run games yet.**
 
 [Controls](#try-the-controls) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
 
@@ -45,6 +45,12 @@ Every line of the [transaction trace](docs/TECHNICAL.md#reading-the-trace) ident
 
 Run `npm run timing` to see three [small programs](tests/timing.mjs) compete for RAM, deliver a masked FIFO interrupt and keep ARM7 running during ARM9 DMA. Each run uses fresh memory and a bounded clock. The [measurement notes](docs/TECHNICAL.md#milestone-2-verification) describe the provisional timings and how to compare a capture. Physical DS timing remains unverified.
 
+## Check the two displays
+
+Run `npm run video` to generate a sunset on one LCD and a tiled wave pattern on the other. Open `dist/lcd.png` and `dist/lcd-swapped.png` to see the two frames. ARM9 exchanges the screens during VBlank. HBlank DMA moves the yellow sprite to the right halfway down the image.
+
+The [two-screen experiment](docs/TECHNICAL.md#two-screen-experiment) compares both images and checks the captured pixels after remapping video memory. It runs in Node with generated data and leaves the browser standby artwork alone.
+
 ## Try the controls
 
 Draw over the lake with a mouse, pen or finger. The stylus readout shows the last pixel touched, from (0, 0) to (255, 191). **Clear** restores the lake. Hold a button while drawing or slide across the D-pad for diagonal input. **Test** plays a short left-to-right browser chime. Pixel, Smooth and LCD affect both screens.
@@ -63,7 +69,7 @@ Press a button on the controller, then open **Gamepad → Set up**. Use automati
 
 ![The ARM9 and ARM7 test programs share main memory and use two directional IPC queues. The current preview inspects cards, samples controls and provides two browser canvases and a sound test.](assets/nds-architecture.svg)
 
-The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [headless machine](docs/TECHNICAL.md#processors-and-memory) models the two ARM versions, banked registers, ARM9 caches and protection, and separate timers, interrupts and DMA channels. The diagram also shows planned hardware.
+The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [headless machine](docs/TECHNICAL.md#processors-and-memory) models the two ARM versions, banked registers, ARM9 caches and protection, and separate timers, interrupts and DMA channels. The [video model](docs/TECHNICAL.md#milestone-3-verification) adds nine VRAM banks, two 2D engines, display capture and LCD interrupts. The diagram also shows planned hardware.
 
 ## Save progress
 
@@ -74,9 +80,10 @@ Today the browser remembers theme, display, volume, mute and controller settings
 | Command | What it checks |
 | --- | --- |
 | `npm run typecheck` | Strict browser build and a separate check without DOM types for the machine, header parser and input logic |
-| `npm test` | Build, CPU and IPC regressions, card headers, input and gamepad profiles |
+| `npm test` | Build, CPU, IPC, timing, dual displays, card headers, input and gamepad profiles |
 | `npm run trace` | Dual-program exchange and expected timeout with the sender disabled |
 | `npm run timing` | Shared RAM arbitration, IRQ delivery and DMA event order |
+| `npm run video` | Two native PNG pairs, screen hashes, HBlank transfers and capture readback |
 | `npm run test:browser` | Both entry points offline using Playwright and installed Google Chrome |
 | `npm run verify` | Type checks, build, unit tests including the exchange and timing probes, then offline browser checks |
 | `npm run inspect -- path/to/library` | Optional read-only check of a file or a directory of local cards. Defaults to `roms/`. |

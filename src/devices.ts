@@ -93,6 +93,10 @@ export class Dma {
         this.remaining = (this.control & this.countMask) || (this.countMask + 1);
     }
 
+    stop(event: number) {
+        if (this.trigger === event) this.write(2, 0, 32, this.control & 0x7fffffff);
+    }
+
     finishWrite() {
         this.data = undefined;
         const bytes = this.width / 8, dstMode = (this.control >>> 21) & 3, srcMode = (this.control >>> 23) & 3;

@@ -1,3 +1,4 @@
+import { Video } from "./video.js";
 import { Cp15 } from "./cp15.js";
 import { CpuIo, MathUnit, merge } from "./devices.js";
 import { inspectCard } from "./card.js";
@@ -50,6 +51,7 @@ export const busy = Symbol("main RAM busy");
 export class Bus {
     readonly io = {9: new CpuIo(9), 7: new CpuIo(7)};
     readonly ipc = new Ipc((id, bit) => this.io[id].raise(bit));
+    readonly video = new Video(this.io);
     readonly math = new MathUnit();
     readonly cp15 = new Cp15(address => this.external(9, address), () => { this.io[9].halted = true; });
     private readonly shared = new ArrayBuffer(32768);
@@ -108,9 +110,10 @@ export class Bus {
         this.record(cpu, "exception", address, 32, status);
     }
 
-    get deadline() { return Math.min(this.math.deadline, this.io[9].deadline, this.io[7].deadline); }
+    get deadline() { return Math.min(this.video.deadline, this.math.deadline, this.io[9].deadline, this.io[7].deadline); }
 
     advance(tick: number) {
+        if (tick >= this.video.deadline) this.video.advance(tick);
         if (tick >= this.math.deadline) this.math.advance(tick);
         if (tick >= this.io[9].deadline) this.io[9].advance(tick);
         if (tick >= this.io[7].deadline) this.io[7].advance(tick);
@@ -160,6 +163,7 @@ export class Bus {
     // Debug reads see backing RAM, without taking a grant, touching caches or popping the FIFO.
     peekWord(cpu: CpuId, address: number) {
         if (address & 3) throw new Error("Unaligned word at " + hex(address));
+        if (videoAddress(address)) return this.video.memory(cpu, address, 32);
         const view = this.physical(cpu, address);
         return view.getUint32(address & (view.byteLength - 1), true);
     }
@@ -168,10 +172,17 @@ export class Bus {
         const offset = address - 0x04000000;
         const reg = offset & ~3, id = cpu.id;
         let word: number;
-        if ((reg === 0x244 && id === 9) || (reg === 0x240 && id === 7)) {
-            const shift = id === 9 ? 24 : 8;
-            if (id === 9 && value !== undefined) this.wram = (merge(this.wram << shift, offset, width, value) >>> shift) & 3;
-            word = this.wram << shift;
+        if (reg === 4 || (id === 9 && (reg <= 0x54 || reg === 0x64 || reg === 0x68 || reg === 0x6c ||
+            reg === 0x304 || (reg >= 0x1000 && reg <= 0x1054 && reg !== 0x1004) || reg === 0x106c))) {
+            word = this.video.access(id, offset, width, cpu.tick, value);
+        } else if (id === 9 && reg >= 0x240 && reg <= 0x248) {
+            word = this.video.vram.registers(offset, width, value);
+            if (reg === 0x244) {
+                if (value !== undefined) this.wram = (merge(this.wram << 24, offset, width, value) >>> 24) & 3;
+                word |= this.wram << 24;
+            }
+        } else if (id === 7 && reg === 0x240) {
+            word = this.video.vram.status | this.wram << 8;
         } else if (reg === 0x180 || reg === 0x184) {
             const port = 0x04000000 + reg;
             word = this.ipc.read(id, port, 16);
@@ -201,6 +212,7 @@ export class Bus {
         const local = nine ? this.cp15.map(address, fetch, false, user || !!cpu.userMode) : undefined;
         let value: number;
         if (!local && !fetch && address >>> 24 === 4) value = this.mmio(cpu, address, width) >>> 0;
+        else if (!local && videoAddress(address)) value = this.video.memory(cpu.id, address, width);
         else {
             const view = local ?? this.external(cpu.id, address, width);
             const offset = address & (view.byteLength - 1), little = !nine || !this.cp15.bigEndian;
@@ -217,6 +229,7 @@ export class Bus {
         const nine = cpu.id === 9 && cpu.dma === undefined;
         const local = nine ? this.cp15.map(address, false, true, user || !!cpu.userMode) : undefined;
         if (!local && address >>> 24 === 4) this.mmio(cpu, address, width, value);
+        else if (!local && videoAddress(address)) this.video.memory(cpu.id, address, width, value);
         else {
             const external = !local || this.cp15.writeThrough ? this.external(cpu.id, address, width) : undefined;
             const little = !nine || !this.cp15.bigEndian;
@@ -232,4 +245,8 @@ function store(view: DataView, address: number, width: Width, value: number, lit
     if (width === 32) view.setUint32(offset, value, little);
     else if (width === 16) view.setUint16(offset, value, little);
     else view.setUint8(offset, value);
+}
+
+function videoAddress(address: number) {
+    return address >= 0x05000000 && address < 0x08000000;
 }

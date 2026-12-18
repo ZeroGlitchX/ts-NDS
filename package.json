@@ -13,6 +13,7 @@
     "inspect": "tsc && node scripts/inspect.mjs",
     "trace": "tsc && node scripts/trace.mjs",
     "timing": "tsc && node scripts/timing.mjs",
+    "video": "tsc && node scripts/video.mjs",
     "verify": "npm run typecheck && npm test && node tests/preview.mjs"
   },
   "devDependencies": {

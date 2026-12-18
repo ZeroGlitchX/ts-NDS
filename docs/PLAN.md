@@ -35,10 +35,14 @@
 
 ## 3. Two native images
 
-- [ ] Schedule LCD edges, VRAM banks A–I, palettes and sprites. Implement both 2D engines, priority, windows, blending and brightness. Route outputs with POWCNT1 and implement display capture.
-- [ ] Generate distinct tile and bitmap patterns and move a sprite across a scanline boundary.
+- [x] Schedule LCD edges, VRAM banks A–I, palettes and sprites. Implement both 2D engines, priority, windows, blending and brightness. Route outputs with POWCNT1 and implement display capture.
+- [x] Generate distinct tile and bitmap patterns and move a sprite across a scanline boundary.
 
 **Exit check** — Hash both native outputs before and after swapping screens. Verify a capture into a remapped bank, HBlank DMA and a VCOUNT interrupt against expected scanlines.
+
+**Model checks passed** — [Milestone 3 verification](TECHNICAL.md#milestone-3-verification) records the two screen hashes before and after ARM9 changes POWCNT1. Two frames produced 384 HBlank transfers. The capture matched all 49,152 pixels after remapping bank D. The VCOUNT test woke ARM7 on line 37. Use `npm run video` to reproduce the native images.
+
+- [ ] Compare LCD edges and mid-scanline behavior with an instrumented DS. The 3D input belongs to Milestone 6.
 
 ## 4. Card boot and stylus
 

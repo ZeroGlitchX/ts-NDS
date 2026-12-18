@@ -120,7 +120,7 @@ Use [GBATEK](https://problemkaputt.de/gbatek.htm) sections DS Memory Control, DS
 | Register group | Observable behavior |
 | --- | --- |
 | `WRAMCNT` at `0x04000247` and `WRAMSTAT` at `0x04000241` | ARM9 selects all four assignments. ARM7 reads the assignment. |
-| `DMA0–3` from `0x040000B0` | Each CPU has four independent channels. A read and a write take separate slots. Sources and destinations advance according to the control fields. A stalled write retains its data. Repeat, destination reload, IRQ and ARM9 fill registers are tested. External start events can be signaled through `triggerDma`. LCD, card and geometry triggers belong to their respective milestones. |
+| `DMA0–3` from `0x040000B0` | Each CPU has four independent channels. A read and a write take separate slots. Sources and destinations advance according to the control fields. A stalled write retains its data. Repeat, destination reload, IRQ and ARM9 fill registers are tested. External start events can be signaled through `triggerDma`. The LCD scheduler supplies blanking, display-start and FIFO requests. Card and geometry requests are planned. |
 | `TM0–3` from `0x04000100` | Each CPU has four 16-bit timers with reload, prescaling, overflow chaining and interrupt requests. One base clock is two ticks. |
 | `IME`, `IE`, `IF` at `0x04000208/210/214` | A pending request survives masking. Writing a one acknowledges that bit. FIFO empty and receive-ready interrupt conditions latch on rising edges, including enabling an already true condition. IPCSYNC also requires peer enable. |
 | ARM7 `HALTCNT` and ARM9 `MCR p15,0,Rd,c7,c0,4` | ARM7 wakes on enabled pending requests. The ARM9 wait also requires IME. CPSR.I independently controls vector entry. Device deadlines advance while both processors wait. |
@@ -128,7 +128,7 @@ Use [GBATEK](https://problemkaputt.de/gbatek.htm) sections DS Memory Control, DS
 
 ### Milestone 2 verification
 
-`npm run timing` runs three [generated probes](../tests/timing.mjs). The harness seeds registers and I/O before tracing. The first observable guest event in each run is tick zero. At a common tick the scheduler applies math and timer deadlines, then serves a waiting master first or ARM9 on a fresh tie. Active DMA takes its owner's slot in channel priority order. Trace order breaks ties within a tick.
+`npm run timing` runs three [generated probes](../tests/timing.mjs). The harness seeds registers and I/O before tracing. The first observable guest event in each run is tick zero. At a common tick the scheduler applies LCD, math and timer deadlines, then serves a waiting master first or ARM9 on a fresh tie. Active DMA takes its owner's slot in channel priority order. Trace order breaks ties within a tick.
 
 | Probe | Expected events in the software model |
 | --- | --- |
@@ -151,6 +151,42 @@ For a hardware comparison, record the board revision, initial registers, memory 
 - `npm run verify` passed both strict TypeScript checks, 72 tests and both offline Chrome entry points. Before the standby asset change, the portable HTML matched the silver preview at `be7d525` byte for byte.
 - `npm run trace` produced 28 ARM9 and 19 ARM7 instruction fetches, 19 data transfers and result 42 at tick 60. Both programs reached their terminal loops by tick 66. The disabled sender still timed out at tick 100,000.
 - The 33-event timing replay matched a fresh run. A deliberate one-tick difference failed comparison at the changed event. Clang 21 targeting `arm946e-s` independently checked representative ARM9 instruction encodings. No instrumented NTR-001 result was available for comparison.
+
+## Milestone 3 verification
+
+The [LCD scheduler](../src/video.ts) uses the machine tick shared with the CPUs, timers and DMA. `Machine.runFrame()` advances to the next frame boundary. The returned video device owns two reusable 256 × 192 arrays, `upper` and `lower`. Each pixel stores red in bits 0–5, green in 6–11 and blue in 12–17. Copy the arrays before running another frame if both images need to survive.
+
+The direct-entry probes start on line 0 with POWCNT1 at `0x0203`, both affine matrices set to identity, video RAM unmapped and display modes off. This is a test profile. The following register and timing choices draw on [GBATEK’s DS video sections](https://mgba-emu.github.io/gbatek/#ds-video), [VRAM control tables](https://mgba-emu.github.io/gbatek/#ds-memory-control---vram), [community hardware test notes](https://melonds.kuribo64.net/board/thread.php?pid=87) and the [BlocksDS capture guide](https://blocksds.skylyrac.net/tutorial/advanced/video_capture/).
+
+| Model edge | Observable result |
+| --- | --- |
+| Every 4,260 ticks | Advance VCOUNT, clear HBlank and compare each CPU’s nine-bit target. The [interrupt test](../tests/video.test.mjs) wakes ARM7 at tick 157,620 on line 37 and also checks line 258. |
+| Line start + 3,212 ticks | Finish the visible row, request ARM9 HBlank DMA on lines 0–191 and update ARM9 DISPSTAT. ARM7 observes HBlank at +3,226. A repeated halfword transfer to OAM writes two ticks after the ARM9 request in the uncontested probe. |
+| Lines 2–193 | Request ARM9 display-start DMA. Clear the channel enable on line 194. |
+| Line 192, tick 817,920 | Raise enabled VBlank interrupts, request VBlank DMA on both processors and clear the busy bit for an active capture. Line 262 clears the VBlank flag. |
+| Tick 1,120,380 | Begin the next frame at line 0. Reload affine references and start any pending capture. |
+
+[Bank selection](../src/vram.ts) changes the views into nine persistent banks. Overlapping mappings combine reads and broadcast writes. The model ignores ARM9 byte stores to video memory. ARM7 can write individual bytes to C or D when assigned to it. Tests cover LCDC remapping, extended palettes, CPU isolation, mirrors and the WRAMCNT byte between banks G and H.
+
+Both [2D engines](../src/engine2d.ts) resolve text, affine, extended and bitmap layers against the highest-priority [sprite](../src/objects.ts) at each dot. Engine A adds the large bitmap, LCDC display and a display FIFO. The [pixel tests](../tests/engine2d.test.mjs) cover modes 0–6, scroll and matrix addressing, clipping, windows, mosaic, palette selection, ties, alpha and brightness. The composition stage expands five-bit sources to six bits per component. Capture samples the composite before master brightness and display assignment. It can also read VRAM or the display FIFO. The FIFO reads eight pixels per request from a 16-pixel ring.
+
+### Two-screen experiment
+
+Run `npm run video`. The [fixture](../tests/display.mjs) writes generated graphics through the ARM9 memory map. Engine A draws a tiled wave pattern with a two-color sprite. Engine B draws a direct-color sunset. ARM7 halts and ARM9 waits for the VBlank request with exception entry masked. ARM9 then changes POWCNT1 bit 15, acknowledges the interrupt and goes back to sleep. The [report](../scripts/video.mjs) exports both native pairs without browser filters.
+
+| Physical display | First frame | Second frame |
+| --- | --- | --- |
+| Upper LCD | Sunset | Waves |
+| Lower LCD | Waves | Sunset |
+
+Hashes cover one 256 × 192 screen in row order, with each packed RGB666 sample serialized as a little-endian 32-bit word.
+
+- Sunset — `5c29a146fff36c05c96b236335209c7ad53e65867d5b32563fa5c1dd97e078c8`
+- Waves — `ec10cce35180d9b5074971e6076954800d6cea3fb58faa50207c5273dce3f689`
+
+The [regression test](../tests/video.test.mjs) checks 384 HBlank writes across two frames. The sprite starts at X=120 on row 95 and continues at X=136 on row 96. Bank D captures engine A at offset `0x8000` and then becomes background memory. All 49,152 halfwords read back at `0x06028000` match the first lower LCD after conversion to RGB555 and setting bit 15. Separate tests cover short captures, wraparound, blended sources, delayed activation and FIFO transfers.
+
+**Accuracy limits** — These hashes and deadlines describe the model. No instrumented NTR-001 capture was available. The renderer samples a row at the ARM9 HBlank edge. Dot-level register changes, sprite fetch budgets, VRAM contention, precise FIFO request timing, LCD power transitions and some window edge cases still need hardware comparison. Texture mappings and the 3D input await Milestone 6. The browser continues to run the console preview independently of this headless experiment.
 
 ## Standby artwork verification
 
