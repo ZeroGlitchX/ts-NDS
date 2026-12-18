@@ -246,3 +246,20 @@ test("a timer IRQ due at an instruction boundary precedes the next fetch", () =>
     assert.equal(events.at(-1).kind, "exception");
     assert.equal(events.at(-1).tick, 2);
 });
+
+test("ARM9 can read the gap after DMA3FILL without aliasing DMA or timer registers", () => {
+    const m = Machine.directEntry(fixture({ code9: [0xe5930020, loop], code7: [loop] }));
+    const { arm9, arm7, bus } = m;
+    bus.write(arm9, io + 0xec, 32, 0xdeadbeef);
+    arm9.r[0] = 1;
+    arm9.r[3] = io + 0xd4;
+    m.step(); // LDR r0, [r3, #0x20]
+    assert.equal(arm9.r[0], 0);
+    assert.equal(arm9.pc, main + 4);
+    assert.equal(bus.read(arm9, io + 0xf0, 16), 0);
+    assert.equal(bus.read(arm9, io + 0xff, 8), 0);
+    assert.equal(bus.read(arm9, io + 0xec, 32), 0xdeadbeef);
+    assert.throws(() => bus.read(arm7, io + 0xf4, 32), /Unmapped ARM7/);
+    assert.throws(() => bus.write(arm9, io + 0xf4, 32, 1), /Unmapped ARM9/);
+    assert.throws(() => bus.read(arm9, io + 0x110, 32), /Unmapped ARM9/);
+});

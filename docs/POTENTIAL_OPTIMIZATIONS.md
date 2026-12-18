@@ -2,19 +2,19 @@
 
 [README](../README.md#compatibility) · [External audit](optimization_audit.md) · [Milestone 9 measurements](TECHNICAL.md#milestone-9-verification) · [Retesting after a V8 update](#retesting-after-a-v8-update)
 
-**18 December 2026 · Keep Milestone 9 as the reference.** The first skeleton fight in *Castlevania — Dawn of Sorrow* reproduced the reported slowdown. A narrow ARM9 instruction-cache experiment was the strongest candidate. It still missed the [16.72 ms frame budget](../src/session.ts) by a wide margin. No prototype has been adopted.
+**18 December 2026 · Keep Milestone 9 as the reference.** The first skeleton fight in *Castlevania — Dawn of Sorrow* reproduced the reported slowdown. A narrow ARM9 instruction-cache experiment was the strongest candidate. It still missed the [16.72 ms frame budget](../src/session.ts) by a wide margin. The [600-frame follow-up](#arm9-implementation-check) covers the implemented cache-line change and the separate browser playback adjustment. The [graphics follow-up](#graphics-and-scheduling) compares the next changes in the same fight and the Chinatown Wars opening.
 
 ## Decisions
 
-Keep **NDSS v1**, **exact channel clocks** and **bit-identical rasterization**. Prioritize a small CPU change that can be tested independently. Preserve the existing audio queue while measuring guest performance.
+Keep **NDSS v1**, **exact channel clocks** and **bit-identical rasterization**. The first pass measured the CPU change with the existing audio queue before testing browser playback separately.
 
 | External proposal | Recommendation | Reason |
 | --- | --- | --- |
-| P0-1 · ARM blocks and stalls | **Test ARM9 ARM-state cache lines first.** Split off Thumb, ARM7 and dual-CPU work. Keep precise exceptions. | The cache-line variant improved combat timings. A late fault check can commit a failed load. |
+| P0-1 · ARM blocks and stalls | **Implemented for ARM9 in ARM state.** Split off Thumb, ARM7 and dual-CPU work. Keep precise exceptions. | The cache-line variant improved combat timings. A late fault check can commit a failed load. |
 | P0-2 · Data mappings and typed views | Retest read reuse during video decode. Defer stores, block transfers and cache repacking. | The isolated last-line read shortcut fell within control variation in combat. |
-| P0-3 · DMA, deadlines and sound | Separate GX event profiling from exact sound work. Reject the proposed deadline invalidation and MMIO-only catch-up rules. | Reusing DMA objects and masking timer scans each gave inconclusive timings. Deferring a sample fetch changed native PCM. |
-| P1-4 · Geometry and rasterization | Test clipping, unused texture coordinates and bounded early depth rejection separately. Keep the original interpolation. | A constant vertex color can round down by one in the reference. |
-| P1-5 · 2D and VRAM | Start with one mapped bank. Profile windows and sprites independently. | Single-bank reads dominated the sampled scenes. Mapping changes and overlapping banks still matter. |
+| P0-3 · DMA, deadlines and sound | Handle isolated GX edges in the current ARM9 batch. Keep the individual DMA beats and exact sound clocks. | Reusing DMA objects and masking timer scans each gave inconclusive timings. Deferring a sample fetch changed native PCM. |
+| P1-4 · Geometry and rasterization | Skip redundant clipping and unused texture coordinates. Reuse identical channel calculations. Defer further depth changes. | A constant vertex color can round down by one in the reference. |
+| P1-5 · 2D and VRAM | Read single banks directly. Profile windows and sprites independently. | Single-bank reads dominated the sampled scenes. Mapping changes and overlapping banks still matter. |
 | P2-6 · Browser output | Test packed color conversion separately. Defer buffer recycling until allocation traces justify it. | The conversion matched all 262,144 colors. Worker round trips already exceed the budget in combat. |
 
 ## What was measured
@@ -51,7 +51,7 @@ Use frames **1921–2040** for the fight. The model targets 59.83 frames per sec
 | Native interleaved stereo, same frames | `f86dd4ea4dac8fcdfce2e1446ebb04ebb3630d3c457b7a489fb221a660037360` |
 | NDSS after frame 2040 | `6cec1ec8469fdf54b306a6f913a0007cc7b490d9795140325d2197fa6923dfed` |
 
-### Offline Chrome delivery
+### Initial offline Chrome delivery
 
 Chrome 159.0.8154.58, V8 15.9.128.52, fresh headless offline profile per run. A temporary Playwright probe restored the reference snapshot through the worker after boot, replayed 120 warm-up frames from frame 1800, then measured 120 consecutive deliveries. **A** is the original HTML, **B** its identical rebuild and **I** the ARM9 line experiment. The rows are in run order.
 
@@ -69,7 +69,7 @@ Chrome 159.0.8154.58, V8 15.9.128.52, fresh headless offline profile per run. A 
 
 Delivery measures the 119 intervals between `data-tick` updates after canvas submission. Round trips include messaging and output copies. Neither measures physical display latency. Each run scheduled 128 audio blocks. A gap is a scheduled start over 0.1 ms past the previous end. Lengths above or below 512 samples indicate playback adjustment.
 
-The cache-line change saved about **2 ms per frame** here, beyond the observed spread of controls. Even the fastest worker median was 27.2 ms. The prototype extended fewer blocks but scheduled **8–13 gaps** versus **2–9** on the controls. A longer listening and pacing test is essential before adoption. The queue reacts to [remaining lead](../src/audio.ts) below 22 ms or above 60 ms. A single 22 ms frame does not predict a stretch.
+The cache-line change saved about **2 ms per frame** here, beyond the observed spread of controls. Even the fastest worker median was 27.2 ms. The prototype extended fewer blocks but scheduled **8–13 gaps** versus **2–9** on the controls. The original queue reacted to [remaining lead](../src/audio.ts) below 22 ms or above 60 ms. A single 22 ms frame does not predict a stretch.
 
 ### Headless core experiments
 
@@ -143,7 +143,7 @@ Prototype M used an active bitmask for the [channel timer](../src/sound.ts) scan
 
 ### P1-4 · Geometry and pixel parity
 
-An all-inside check in [clip](../src/geometry.ts) with positive W and all six planes satisfied matched both screens, audio and final state over frames 1921–1944. Its speed remains unmeasured. Scratch vertices and matrices must never alias submitted polygons or saved state. For untextured polygons, skip only the unused S/T interpolation. Keep shading and coverage.
+An all-inside check in [clip](../src/geometry.ts) with positive W and all six planes satisfied matched both screens, audio and final state over frames 1921–1944. The [follow-up](#graphics-and-scheduling) measured it alongside separate VRAM trials. Scratch vertices and matrices must never alias submitted polygons or saved state. For untextured polygons, skip only the unused S/T interpolation. Keep shading and coverage.
 
 [Renderer.triangle](../src/renderer.ts) already rejects normal depth failures before color interpolation. Test `zNum >= oldZ * area` before division only for ordinary Z with positive area and exact, bounded integer products. Keep equal-depth, shadow and W-buffer paths unchanged. Preserve the border flag even when edge marking is off. It is written into the serialized flags buffer.
 
@@ -152,7 +152,7 @@ An all-inside check in [clip](../src/geometry.ts) with positive W and all six pl
 
 ### P1-5 · 2D and VRAM
 
-Combat averaged 261,787 [VideoWindow](../src/vram.ts) reads per frame. Every read in that window selected exactly one bank. Test a direct read from the sole bank with the existing mirrored offset before allocating more views. Preserve zero for unmapped reads, OR for overlapping reads and writes to every mapped bank. Rebuild on remap and restore. Check [window priority](../src/engine2d.ts), wraparound and OBJ windows per scanline. If caching [sprite indices](../src/objects.ts), invalidate on all OAM writes including HBlank DMA. Bit 9 doubles affine bounds but disables a non-affine sprite.
+Combat averaged 261,787 [VideoWindow](../src/vram.ts) reads per frame. Every read in that window selected exactly one bank. The direct read uses the existing mirrored offset and needs no new views. Preserve zero for unmapped reads, OR for overlapping reads and writes to every mapped bank. Rebuild on remap and restore. Check [window priority](../src/engine2d.ts), wraparound and OBJ windows per scanline. If caching [sprite indices](../src/objects.ts), invalidate on all OAM writes including HBlank DMA. Bit 9 doubles affine bounds but disables a non-affine sprite.
 
 ### P2-6 · Output and presentation
 
@@ -164,9 +164,90 @@ Two 512-entry tables for the low and high nine bits, combined by OR, matched the
 
 A continuous ACVE boot reproduced the three snapshot hashes and all three streams above. The instruction-line prototype passed **211 Node tests**. Its [Star Relay replay](../scripts/replay.mjs) matched the reference report except for elapsed times, including two 600-frame runs and 600 frames after restoring a partial AUXSPI write at tick 7,541,251. These short retail comparisons did not independently check IRQ and DMA timestamps, interactive latency or sustained audible quality.
 
-1. Implement only the guarded ARM9 line change in TypeScript for the next evaluation. Compare against single-step scheduling at irregular ticks, including a stalled block transfer. Keep [memory](../tests/memory.test.mjs), [scheduler](../tests/scheduler.test.mjs), [state](../tests/state.test.mjs), [sound](../tests/sound.test.mjs) and [rasterizer](../tests/renderer.test.mjs) regressions alongside the cases above.
-2. Extend the combat test to 600 frames. Record a separate room transition and a second game with active input. Include cold starts, the Mario GX workload and the opening videos. Keep the card revision, initial RTC, state digest, exact inputs and scene boundaries with every result.
-3. Check native streams and timestamped events separately from browser pacing. Investigate the extra scheduled gaps on the line prototype with a longer listening test. If that change holds up, test geometry and single-bank VRAM separately and repeat against the new baseline.
+### ARM9 implementation check
+
+The local reference commit was `69a0980`. The new ARM-state loop runs only inside the last verified I-cache line or ITCM block and preserves the ordinary fetch reset of `writeThrough`. That reset matters when a shared-WRAM store hits the D-cache without taking a main-RAM grant. Without it the following arithmetic instruction left a different flag in the snapshot. The [scheduler tests](../tests/scheduler.test.mjs) compare snapshots against separate single-step runs across invalidation, line boundaries, an endian switch, timer IRQ, write-through and a stalled block load.
+
+From the same reference state at frame 1560, both builds produced identical LCD and native stereo streams through frame 2520. A separate comparison recorded the tick and order of IRQ requests, exceptions, DMA reads and writes, and stalls without turning on single-step tracing. During frames 1921–2520 all 6,778,286 interrupt requests (including repeated assertions), 4,545,648 DMA beats, 2,811 stalls and 144,845 exceptions matched. NDSS snapshots matched at frames 1800, 1920, 2040, 2220, 2400 and 2520. The final SHA-256 was `8b7ea65e4cb7060bcc65d7a318f4aeff36af9ba012c40deb4ef051ffe6dfff21`.
+
+The extended offline Chrome run used the same combat inputs and host as the short experiment. Each fresh profile restored frame 1800, warmed up for 120 frames and measured the next 600 frames, including the tutorial prompt near the end. Each run scheduled 641 blocks at a device rate of 48 kHz. The tables use the same delivery and gap definitions as the short run.
+
+**CPU comparison.** A and B were identical copies of the committed standalone. Build I used the TypeScript ARM9 change with the original playback queue. It improved median and p95 delivery in all three runs but scheduled more gaps.
+
+| Build in run order | FPS | Delivery median / p95 (ms) | Worker median / p95 (ms) | Gaps | Total gap (ms) | Extended / shortened |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| A | 31.10 | 31.7 / 35.0 | 31.0 / 34.3 | 14 | 98 | 295 / 6 |
+| I | 34.36 | 28.9 / 31.9 | 28.1 / 31.1 | 38 | 249 | 228 / 2 |
+| B | 32.85 | 30.1 / 33.3 | 29.4 / 32.5 | 25 | 158 | 258 / 4 |
+| B | 32.32 | 30.7 / 33.7 | 30.1 / 33.0 | 22 | 133 | 270 / 3 |
+| A | 32.30 | 30.7 / 33.6 | 30.1 / 32.9 | 24 | 161 | 266 / 8 |
+| I | 34.60 | 28.7 / 31.3 | 28.0 / 30.8 | 32 | 206 | 233 / 5 |
+| I | 34.68 | 28.6 / 31.4 | 27.8 / 30.7 | 28 | 183 | 225 / 4 |
+| B | 32.51 | 30.4 / 33.5 | 29.8 / 32.7 | 21 | 155 | 268 / 1 |
+| A | 32.42 | 30.4 / 33.8 | 29.8 / 33.0 | 22 | 150 | 265 / 4 |
+
+**Playback comparison.** A separate run with I recorded 41 gaps. Each followed a 42.7 ms jump on the Web Audio clock. With 24 ms queued and a normal 15.6 ms block, the next submission can arrive after the block ends. Build P adds the [adaptive playback threshold](../src/audio.ts) to I. It uses the most recent clock advance to decide whether to extend a block earlier. The threshold stays between 22 and 34 ms, falls by 1 ms per submission as timing recovers and resets on pause. The guest mixer and initial lead are unchanged.
+
+| Build in run order | FPS | Delivery median / p95 (ms) | Worker median / p95 (ms) | Gaps | Total gap (ms) | Extended / shortened |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| P | 34.58 | 28.6 / 31.5 | 27.9 / 30.9 | 0 | 0 | 302 / 4 |
+| I | 34.16 | 29.0 / 32.2 | 28.3 / 31.5 | 35 | 206 | 230 / 10 |
+| I | 34.58 | 28.6 / 32.2 | 27.9 / 31.6 | 43 | 301 | 222 / 5 |
+| P | 34.23 | 28.8 / 32.6 | 28.2 / 32.1 | 0 | 0 | 305 / 4 |
+| P | 34.21 | 28.7 / 32.4 | 28.1 / 31.7 | 0 | 0 | 301 / 5 |
+| I | 34.07 | 29.1 / 32.7 | 28.4 / 32.0 | 28 | 180 | 237 / 3 |
+
+P scheduled no gaps during the measured windows. It extended 301–305 of 641 blocks, up from 222–237. The average lead at block start went from 25.7–26.0 ms to 27.3–27.5 ms. Repeated samples can still be audible, and the game still runs well below full speed. The [queue regression](../tests/audio.test.mjs) covers repeated clock jumps at simulated 44.1 and 48 kHz. The browser results measure scheduled starts. Physical speaker output and input latency remain unmeasured.
+
+### Graphics and scheduling
+
+The baseline here is the [ARM9 and playback build](TECHNICAL.md#arm9-instruction-cache-follow-up), SHA-256 `3fbc720c6229b9e4bea53c1529da11b0c71b49766ee53a7aef4b3c0338e8e748`. It includes both earlier changes. The candidate keeps NDSS v1, native sound timing, the playback queue and the original perspective divisions.
+
+- [Geometry](../src/geometry.ts) checks all six clip planes and positive W together. An entirely visible primitive goes straight to projection, which copies the vertices before the strip is reused. Intersections still use the original plane order.
+- [VRAM](../src/vram.ts) reads a single selected bank directly. The mirrored offset and signed tile words match the OR loop. Unmapped reads return zero. Overlapping mappings still combine every selected bank and broadcast writes.
+- The [renderer](../src/renderer.ts) skips S/T interpolation when sampling is off. If each vertex has matching R, G and B components, all three channel expressions have the same operands. It computes the quotient once, including the case where white becomes 62. Vertices can differ in brightness. The [test](../tests/renderer.test.mjs) covers both a gradient and the rounding counterexample above.
+- The [bus](../src/bus.ts) allows a geometry command to stay in the current batch only when the deadline and DMA request are unchanged, no geometry IRQ is asserted and the command succeeded. The first command on an idle FIFO still forces a new deadline check. With ARM7 asleep, the [scheduler](../src/machine.ts) handles a geometry event directly when ARM9 or its DMA channel is ready at that exact tick and no other deadline coincides. It returns to arbitration on request changes, IRQ, completion, HALT, retry or a competing deadline. Tracing still steps individual operations. [Regression tests](../tests/scheduler.test.mjs) compare snapshots against that path at an idle startup, a timer tie, DMA burst boundaries and a full FIFO.
+
+**Short trials.** In the 120-frame fight, the previous build delivered 34.59–35.01 FPS, clipping alone 34.78–35.19 and single-bank VRAM alone 34.85–35.40. Both together delivered 35.50–36.09. Individual ranges overlap. A separate 240-frame test with the full set of changes delivered 37.61–37.85 FPS in the fight and 51.81–53.36 FPS in the plane sequence. The longer comparison below measures the combined change. It cannot assign savings to individual edits.
+
+**Routes.** Use the [combat inputs](#reproducible-combat-route) above. For *Chinatown Wars* use YGXE revision 0, normalized digest `f03f300253a33050a40e94a53f4a1d6cd33c0b768a4156b62d75beeb6f436b96`. Use the same fresh boot settings. Press A for one frame at 1205, 1265, 1325, 1385 and 1445. Hold the pen at (35, 149) on frames 2660–2667 and (49, 81) on frames 2800–2807. Leave all other inputs neutral. The NDSS digest at frame 3120 is `cdfa91e8cddb265cede256cf45566a3533bee005c7416c7d90f74e9d179c99ef`.
+
+**Parity.** Old and new headless sessions received identical input. All 2,880 pairs of native LCD frames and interleaved stereo blocks matched byte for byte. The same runs matched the tick, order and contents of IRQ requests, DMA reads and writes, stalls and exceptions. Both builds produced identical NDSS digests every 120 frames. The two *Advance Wars* checks started from fresh cards and pressed Start for one frame whenever `f % 60 === 25`.
+
+| Card and frames | IRQ requests | DMA beats | Stalls | Exceptions |
+| --- | ---: | ---: | ---: | ---: |
+| ACVE 1801–2520 | 8,066,580 | 5,563,200 | 3,417 | 169,667 |
+| YGXE 3121–3840 | 3,800,738 | 16,249,805 | 2,350 | 235,689 |
+| YW2E 1–720 | 37,866 | 66 | 110,965 | 31,379 |
+| AWRE 1–720 | 16,785 | 72,410 | 127,370 | 10,263 |
+
+**Offline Chrome 159.0.8154.58 at 48 kHz.** Each run used a fresh profile and restored an old state. Each worker ran 120 warm-up frames. Measurements cover the next 600 consecutive frames, ACVE 1921–2520 and YGXE 3241–3840. A and B are byte-identical baseline copies. C and D use identical updated worker bytes. C used a temporary build with a symlink to the dependencies. Its main bundle used a longer dependency path and different minified identifiers. D is the rebuilt standalone. Times are in milliseconds. The worker column measures the message round trip, including transfer. The budget column counts trips over 16.72 ms. Gaps count scheduled starts over 0.1 ms late. Each run scheduled 641 audio blocks.
+
+| Scene | Build | FPS | Delivery median / p95 / max | Worker median / p95 | Over budget | Gaps | Extended / shortened |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ACVE | A | 34.71 | 28.5 / 31.2 / 44.8 | 27.8 / 30.5 | 600 | 0 | 303 / 6 |
+| ACVE | C | 36.42 | 27.2 / 30.7 / 43.8 | 26.5 / 29.9 | 600 | 0 | 276 / 2 |
+| ACVE | C | 35.93 | 27.5 / 30.5 / 42.6 | 26.9 / 29.9 | 600 | 1 | 282 / 4 |
+| ACVE | B | 33.14 | 29.8 / 33.4 / 47 | 29.1 / 32.9 | 600 | 1 | 312 / 5 |
+| ACVE | A | 32.91 | 30.1 / 33.9 / 47.1 | 29.5 / 33.1 | 600 | 0 | 319 / 3 |
+| ACVE | C | 37.15 | 26.6 / 29.3 / 43.4 | 26 / 28.7 | 600 | 1 | 273 / 1 |
+| YGXE | A | 50.34 | 25 / 33.2 / 42 | 21.7 / 32.6 | 302 | 0 | 144 / 33 |
+| YGXE | D | 51.67 | 25.7 / 33.4 / 43.4 | 20.2 / 32.6 | 302 | 0 | 119 / 42 |
+| YGXE | D | 52.95 | 24.6 / 31.8 / 46.6 | 19.4 / 31.1 | 302 | 0 | 107 / 50 |
+| YGXE | B | 47.54 | 27.2 / 36.7 / 47.3 | 21.8 / 35.8 | 302 | 0 | 179 / 35 |
+| YGXE | A | 49.46 | 24.7 / 34 / 39.6 | 20.9 / 33.4 | 302 | 0 | 152 / 30 |
+| YGXE | D | 51.92 | 24.4 / 33.6 / 44.5 | 22.2 / 32.8 | 302 | 1 | 120 / 44 |
+| ACVE | D | 37.04 | 26.7 / 29.7 / 42.1 | 26 / 28.9 | 600 | 1 | 272 / 3 |
+
+Median FPS across the three runs per build rose from **33.14 to 36.42** in combat and **49.46 to 51.92** during the opening flight. The last ACVE row is an additional check of the rebuilt page, excluded from those medians. The worker exceeded the frame budget on every combat frame and on about half the flight frames. This explains why the plane sequence can still feel uneven. There were two scheduled gaps across the three C runs and one across the three combat controls. The flight had one scheduled gap across the three D runs and zero across the controls. Audio quality and controller latency still need hands-on testing.
+
+The timings include natural host load variation. Some combat runs overlapped separate correctness checks and two interrupted browser batches resumed with fresh profiles. Only complete runs appear here. The changing controls make the precise percentage gain uncertain.
+
+### Remaining checks
+
+1. Record a separate room transition and a second game with active input. Include cold starts, the Mario GX workload and the opening videos. Keep the card revision, initial RTC, state digest, exact inputs and scene boundaries with every result.
+2. Listen during sustained play and measure input latency. Continue comparing native streams and timestamped events independently of browser pacing.
+3. Profile slow and fast frames separately in the plane sequence. Recheck texture fetches and the scanline loops before testing bounded early depth rejection. Keep the [rounding regression](../tests/renderer.test.mjs).
 
 ## How to decide
 

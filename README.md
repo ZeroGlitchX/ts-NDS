@@ -51,7 +51,9 @@ The FPS columns measure frames delivered by offline desktop Chrome during startu
 
 The [cutscene measurements](docs/TECHNICAL.md#cutscene-and-title-checks) cover the title screen and the openings of Chinatown Wars, Final Fantasy III and Heroes of Mana. Heavy scenes can still run below full speed. The browser can briefly lengthen or shorten playback using overlapping samples to reduce gaps. The emulated mixer retains its original timing.
 
-The opening fight in Dawn of Sorrow ran at 32.4–33.1 FPS in offline Chrome on the test machine. The [gameplay performance audit](docs/POTENTIAL_OPTIMIZATIONS.md) includes the input sequence, audio measurements and results from isolated optimization experiments.
+In three 600-frame runs per build, median delivery rose from 33.14 to 36.42 FPS in the opening fight in Dawn of Sorrow and from 49.46 to 51.92 FPS during the Chinatown Wars plane sequence. Both still fall short of 59.83 FPS. Audio can sound repetitive during slowdown. The [performance audit](docs/POTENTIAL_OPTIMIZATIONS.md#graphics-and-scheduling) includes inputs, timing distributions and replay checks.
+
+**Golden Sun — Dark Dawn** reached character naming after a fix for an [ARM9 read after DMA3FILL](docs/TECHNICAL.md#per-cpu-devices). Later gameplay is untested.
 
 Run `npm run benchmark` for the generated card or `npm run benchmark -- --skip 300 --frames 120 roms/example.nds` for a local game. The [performance notes](docs/TECHNICAL.md#milestone-9-verification) include timing distributions, audio gaps and the comparison with Milestone 8.
 

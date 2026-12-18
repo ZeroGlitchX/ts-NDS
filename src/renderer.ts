@@ -203,6 +203,10 @@ export class Renderer {
         const ia = 1 / a.w, ib = 1 / b.w, ic = 1 / c.w;
         const du = (b.y - c.y) * 16, dv = (c.y - a.y) * 16, dw = -du - dv;
         const normalDepth = !(p.attr & 0x4000) && (p.attr & 48) !== 48;
+        const textured = (this.control & 1) && ((p.texture >>> 26) & 7);
+        // Identical RGB inputs have identical quotients. Still interpolate
+        // the first channel even for white, which can round down to 62.
+        const gray = a.r === a.g && a.g === a.b && b.r === b.g && b.g === b.b && c.r === c.g && c.g === c.b;
         for (let y = y0; y <= y1; y++) {
             // Each edge is linear across a scanline. Intersect its integer
             // half-plane with the row, including the top/left tie rule.
@@ -229,10 +233,10 @@ export class Renderer {
                     Math.floor((a.z * u + b.z * v + c.z * w) / area);
                 if (normalDepth && z >= this.depth[y * 256 + x]) continue;
                 const red = Math.floor((a.r * q + b.r * r + c.r * h) / sum);
-                const green = Math.floor((a.g * q + b.g * r + c.g * h) / sum);
-                const blue = Math.floor((a.b * q + b.b * r + c.b * h) / sum);
-                const s = Math.floor((a.s * q + b.s * r + c.s * h) / (sum * 16));
-                const t = Math.floor((a.t * q + b.t * r + c.t * h) / (sum * 16));
+                const green = gray ? red : Math.floor((a.g * q + b.g * r + c.g * h) / sum);
+                const blue = gray ? red : Math.floor((a.b * q + b.b * r + c.b * h) / sum);
+                const s = textured ? Math.floor((a.s * q + b.s * r + c.s * h) / (sum * 16)) : 0;
+                const t = textured ? Math.floor((a.t * q + b.t * r + c.t * h) / (sum * 16)) : 0;
                 this.pixel(p, y * 256 + x, z, red | green << 6 | blue << 12, s, t, border);
             }
         }

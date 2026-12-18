@@ -249,3 +249,14 @@ test("texture sample cache separates palettes and coordinates sharing the same l
     r.draw(polys, 0);
     assert.deepEqual([0,32,64].map(x => r.color[i+x]), [opaque | red, opaque | green, opaque | blue]);
 });
+
+test("grayscale interpolation retains perspective rounding on an untextured triangle", () => {
+    const r = setup(), p = triangle(1, red | green | blue, 1);
+    p.vertices[1].x = p.vertices[2].y = 32;
+    p.vertices[2].w = 4108;
+    r.draw([p], 0);
+    assert.equal(r.color[0], opaque | 62 | 62 << 6 | 62 << 12);
+    p.vertices[0].r = p.vertices[0].g = p.vertices[0].b = 0;
+    r.draw([p], 0);
+    assert.equal(r.color[0], opaque | 31 | 31 << 6 | 31 << 12);
+});

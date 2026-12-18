@@ -116,3 +116,37 @@ test("live playback bridges a slow frame, keeps channel phase and drops the exte
     assert.equal(blocks[4].buffer.data[0].length, 512);
     assert.ok(blocks[1].stopped && blocks[1].disconnected);
 });
+
+test("live playback covers repeated coarse audio clock steps without changing startup lead", () => {
+    const input = new Int16Array(547 * 2);
+    for (let i = 0; i < 547; i++) {
+        input[2 * i] = Math.round(220 * Math.sin(i * Math.PI / 37));
+        input[2 * i + 1] = -input[2 * i];
+    }
+    for (const rate of [44100, 48000]) {
+        const { context, queue, blocks } = output();
+        const quantum = 1024 / rate;
+        queue.resume();
+        // A 29 ms frame sometimes crosses two device clock steps. Allow the
+        // queue to observe the first jump, then check every scheduled block.
+        for (let f = 0; f < 150; f++) {
+            context.currentTime = 1 + Math.floor(f * 0.029 / quantum) * quantum;
+            const before = blocks.length;
+            queue.submit(input);
+            if (f < 10) continue;
+            for (let i = before; i < blocks.length; i++) {
+                const prev = blocks[i - 1];
+                assert.equal(blocks[i].time, prev.time + prev.buffer.duration);
+                assert.ok(blocks[i].time - context.currentTime < 0.070);
+            }
+        }
+        queue.pause();
+        context.currentTime = 10;
+        queue.resume();
+        queue.submit(input);
+        assert.equal(blocks.at(-1).time, 10.034);
+        context.currentTime += 0.024;
+        queue.submit(input);
+        assert.equal(blocks.at(-1).buffer.data[0].length, 512);
+    }
+});

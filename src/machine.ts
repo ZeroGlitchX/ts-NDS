@@ -65,10 +65,10 @@ export class Machine {
     }
 
     private advance(next: number, limit: number) {
-        const tick = Math.min(next, this.bus.deadline, limit);
+        const deadline = this.bus.deadline, tick = Math.min(next, deadline, limit);
         if (tick === Infinity) throw new Error("Both processors halted with no scheduled event");
         this.now = tick;
-        this.bus.advance(this.now);
+        if (tick === deadline) this.bus.advance(tick);
     }
 
     // Device edges precede requests at the same tick. A waiting master wins a
@@ -99,15 +99,28 @@ export class Machine {
         }
         if (!batch || bus.tracing) this.issue(cpu, dma);
         else {
-            const stop = Math.min(limit, bus.deadline);
-            if (dma) {
-                const until = Math.min(stop, cpu.id === 9 ? seven : nine);
-                do {
-                    this.now = cpu.tick;
-                    this.issue(cpu, dma);
-                } while (cpu.tick < until && !bus.reschedule && dma.active);
-            } else if (seven === Infinity || nine === Infinity) this.runSolo(cpu, stop);
-            else this.runPair(cpu, stop);
+            const gx = bus.video.gx, bound = Math.min(limit, bus.nonGxDeadline);
+            for (;;) {
+                const stop = Math.min(bound, gx.deadline);
+                if (dma) {
+                    const until = Math.min(stop, cpu.id === 9 ? seven : nine);
+                    do {
+                        this.now = cpu.tick;
+                        this.issue(cpu, dma);
+                    } while (cpu.tick < until && !bus.reschedule && dma.active);
+                } else if (seven === Infinity || nine === Infinity) this.runSolo(cpu, stop);
+                else this.runPair(cpu, stop);
+
+                // With ARM7 asleep, a GX-only edge can leave the same ARM9
+                // master ready. Process it at its tick, preserving all ties,
+                // stalls and arbitration changes for the outer scheduler.
+                if (seven !== Infinity || bus.reschedule || cpu.tick !== gx.deadline ||
+                    cpu.tick >= bound || (dma ? !dma.active : io.halted)) break;
+                this.now = cpu.tick;
+                const request = io.geometryRequest;
+                gx.advance(this.now);
+                if (request !== io.geometryRequest || io.geometryIrq) break;
+            }
         }
         if (this.sleeping) return;
         this.advance(Math.min(this.ready(this.arm9), this.ready(this.arm7)), limit);

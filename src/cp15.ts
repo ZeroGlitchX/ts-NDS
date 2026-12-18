@@ -194,9 +194,14 @@ export class Cp15 {
         return this.#fetchView;
     }
 
-    // The minimum TCM window is 512 bytes, and MPU boundaries are
-    // 4 KiB aligned. Stay inside the last successfully fetched block.
+    // Main RAM can continue only in the exact I-cache line just fetched.
+    // Uncached fetches have no view, and CP15 writes invalidate the tag.
     instructionRam(address: number, user: boolean) {
+        if (address >= 0x02000000) {
+            const tag = (address >>> 5) * 2 + Number(user);
+            return this.#fetchTag === tag && this.#fetchView?.byteLength === 32 ? this.#fetchView : undefined;
+        }
+        // The minimum TCM window is 512 bytes and MPU boundaries are 4 KiB aligned.
         if (this.#fetchView === this.itcm && this.#fetchTag >= 0 &&
             (this.#fetchTag >>> 5) === (address >>> 9) && (this.#fetchTag & 1) === Number(user)) return this.itcm;
         return undefined;

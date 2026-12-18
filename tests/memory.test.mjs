@@ -197,12 +197,16 @@ test("fetch mapping respects privilege, I-cache maintenance and a changed TCM ma
     const cp = caches(bus);
     cp.write(5, 0, 1, 1);
     assert.equal(bus.fetch(arm9), loop);
+    assert.equal(cp.instructionRam(main + 28, false), cp.fetch(main, false));
+    assert.equal(cp.instructionRam(main + 32, false), undefined);
+    assert.equal(cp.instructionRam(main, true), undefined);
     arm9.cpsr = 0x10;
     assert.throws(() => bus.fetch(arm9), /protection/);
     arm9.cpsr = 0x1f;
     bus.write({ id: 9, tick: 0, dma: 0 }, main, 32, 0xabc);
     assert.equal(bus.fetch(arm9), loop);
     cp.write(7, 5, 1, main);
+    assert.equal(cp.instructionRam(main, false), undefined);
     assert.equal(bus.fetch(arm9), 0xabc);
     cp.write(9, 1, 1, 0x22);
     cp.write(1, 0, 0, 0x40000);

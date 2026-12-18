@@ -257,3 +257,22 @@ test("an enable written after row zero waits for the next frame, then respects L
     bus.advance(frame + line * 2);
     assert.equal(bus.read(nine, lcd + 512, 16), 0x8000);
 });
+
+test("tile reads follow a mirrored single bank through overlap and unmapping", () => {
+    const bus = new Bus(), window = bus.video.vram.bg[0];
+    const sample = () => [window.byte(0x8003), window.half(0x8002), window.word(0x8000)];
+    bus.write(nine, banks + 4, 32, 0x808000); // F and G in LCDC
+    bus.write(nine, lcd + 0x90000, 32, 0x80010002);
+    bus.write(nine, lcd + 0x94000, 32, 0x10040008);
+    bus.write(nine, banks + 5, 8, 0x81); // F mirrors at +32 KiB
+    assert.deepEqual(sample(), [0x80, 0x8001, 0x80010002 | 0]);
+    bus.write(nine, banks + 6, 8, 0x81);
+    assert.deepEqual(sample(), [0x90, 0x9005, 0x9005000a | 0]);
+    window.write(0x8000, 32, 0x01020304);
+    for (const select of [0x8100, 0x0081]) {
+        bus.write(nine, banks + 4, 32, select << 8);
+        assert.deepEqual(sample(), [1, 0x0102, 0x01020304]);
+    }
+    bus.write(nine, banks + 4, 32, 0);
+    assert.deepEqual(sample(), [0, 0, 0]);
+});

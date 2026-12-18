@@ -200,9 +200,10 @@ export class Bus {
         this.record(cpu, "exception", address, 32, status);
     }
 
-    get deadline() {
+    get deadline() { return Math.min(this.video.gx.deadline, this.nonGxDeadline); }
+    get nonGxDeadline() {
         const ports = this.peripherals;
-        return Math.min(this.video.deadline, this.math.deadline, this.io[9].deadline, this.io[7].deadline,
+        return Math.min(this.video.lcdDeadline, this.math.deadline, this.io[9].deadline, this.io[7].deadline,
             this.slot.deadline, this.sound.deadline, ports.spi.deadline, ports.spi.firmware.flash.deadline, ports.rtc.deadline - ports.slept);
     }
 
@@ -305,8 +306,10 @@ export class Bus {
         const reg = offset & ~3, id = cpu.id;
         // These reads have no side effects and are constant until an edge,
         // a new input sample, or a write from another bus master.
-        if (value !== undefined || !(reg === 4 || reg === 0x130 || reg === 0x180 ||
-            reg === 0x1a0 || reg === 0x1a4 || (reg === 0x1c0 && id === 7))) this.synchronize();
+        const stable = value === undefined && (reg === 4 || reg === 0x130 || reg === 0x180 ||
+            reg === 0x1a0 || reg === 0x1a4 || (reg === 0x1c0 && id === 7) || (reg === 0x600 && id === 9));
+        const command = id === 9 && reg >= 0x400 && reg < 0x600;
+        if (!stable && !command) this.synchronize();
         let word: number;
         if (id === 7 && offset >= 0x800000 && offset <= 0x80ffff) {
             return this.peripherals.wireless(offset, width, value);
@@ -322,8 +325,14 @@ export class Bus {
             word = this.peripherals.access(id, offset, width, cpu.tick, value);
         } else if (id === 9 && (reg === 0x60 || (reg >= 0x320 && reg < 0x3c0) ||
             (reg >= 0x400 && reg <= 0x6a0))) {
-            const result = this.video.gx.access(offset, width, cpu.tick, value);
+            // A successful FIFO enqueue can stay in this batch only if it
+            // leaves the next edge and DMA request unchanged, with no GX IRQ.
+            const gx = this.video.gx, io = this.io[9];
+            const deadline = gx.deadline, request = io.geometryRequest;
+            const result = gx.access(offset, width, cpu.tick, value);
+            if (gx.deadline !== deadline || io.geometryRequest !== request || io.geometryIrq) this.synchronize();
             if (result === undefined) {
+                this.synchronize();
                 this.geometryRetry = this.video.deadline;
                 this.record(cpu, "stall", address, width, value!);
                 throw busy;

@@ -27,8 +27,16 @@ function intersect(a: Vertex, b: Vertex, da: number, db: number): Vertex {
         s: mix(a.s,b.s), t: mix(a.t,b.t), r: mix(a.r,b.r), g: mix(a.g,b.g), b: mix(a.b,b.b) };
 }
 
+function inside(v: Vertex) {
+    const { x, y, z, w } = v;
+    return w > 0 && z <= w && z >= -w && y <= w && y >= -w && x <= w && x >= -w;
+}
+
 // Clip before perspective division. Carry attributes through new vertices.
 function clip(input: Vertex[], far: boolean) {
+    // No intersections or W filtering needed. submit projects into a new
+    // array before the primitive assembler reuses its strip.
+    if (input.every(inside)) return input;
     for (const axis of planes) {
         for (let sign = 1; sign >= -1; sign -= 2) {
             if (!input.some(v => v[axis] * sign > v.w)) continue;
@@ -165,7 +173,7 @@ export class Geometry {
         if (area && !(this.attr & (area < 0 ? 128 : 64))) return;
         if (!area && !(this.attr & 0x2000) && vertices.every(v =>
             (v.x >> 4) === (vertices[0].x >> 4) && (v.y >> 4) === (vertices[0].y >> 4) && v.w > this.oneDot * 512)) return;
-        const cut = clipped.some(v => !raw.includes(v));
+        const cut = clipped !== raw && clipped.some(v => !raw.includes(v));
         if (cut) this.shared.clear();
         let added = 0;
         for (const v of clipped) if (!this.shared.has(v)) added++;

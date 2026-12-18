@@ -1,6 +1,7 @@
 import { Sound, sampleRate, sampleTicks, type StereoSink } from "./sound.js";
 
 const frames = 512;
+const liveLead = 0.034, lowLead = 0.022, restartLead = 0.004;
 export const maxBuffers = 4;
 // Shortened blocks can overlap in the queue during recovery.
 export const liveBuffers = 8;
@@ -51,6 +52,8 @@ export class StereoQueue {
     private readonly right = new Float32Array(frames);
     private count = 0;
     private cursor = 0;
+    private lastSubmit?: number;
+    private extendBelow = lowLead;
     private paused = true;
 
     constructor(private readonly context: AudioContext, private readonly output: AudioNode) {}
@@ -60,6 +63,8 @@ export class StereoQueue {
     pause() {
         this.paused = true;
         this.count = this.cursor = 0;
+        this.lastSubmit = undefined;
+        this.extendBelow = lowLead;
         for (const source of this.pending.keys()) {
             source.onended = null;
             source.stop();
@@ -71,6 +76,16 @@ export class StereoQueue {
     resume() { this.paused = false; }
 
     submit(audio: Int16Array) {
+        if (this.paused || !audio.length) return;
+        // The audio clock can advance in larger steps than the frame timer.
+        // Cover a recent jump with one normal block plus the restart margin.
+        // Ease back by 1 ms per submission, without raising the startup lead.
+        const now = this.context.currentTime;
+        if (this.lastSubmit !== undefined) {
+            const needed = now - this.lastSubmit + restartLead - frames / sampleRate;
+            this.extendBelow = Math.min(liveLead, Math.max(lowLead, needed, this.extendBelow - 0.001));
+        }
+        this.lastSubmit = now;
         for (let i = 0; i < audio.length; i += 2) this.push(audio[i], audio[i + 1], true);
     }
 
@@ -103,12 +118,12 @@ export class StereoQueue {
             this.resume();
         }
         this.count = 0;
-        const now = this.context.currentTime, reserve = live ? 0.034 : frames / sampleRate + 0.008;
-        if (this.cursor <= now) this.cursor = now + (live && this.cursor ? 0.004 : reserve);
+        const now = this.context.currentTime, reserve = live ? liveLead : frames / sampleRate + 0.008;
+        if (this.cursor <= now) this.cursor = now + (live && this.cursor ? restartLead : reserve);
         const lead = this.cursor - now;
         // Recover from a late response, then gradually give back any
         // excess lead when fast frames follow. Keep ordinary blocks intact.
-        const seconds = lead < 0.022 ? 0.040 - lead : lead > 0.060 ? -0.006 : 0;
+        const seconds = lead < this.extendBelow ? 0.040 - lead : lead > 0.060 ? -0.006 : 0;
         const [l, r] = live && seconds ? retime(this.left, this.right, Math.round(seconds * sampleRate))
             : [this.left, this.right];
         const buffer = this.context.createBuffer(2, l.length, sampleRate);

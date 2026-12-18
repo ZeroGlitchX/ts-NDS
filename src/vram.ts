@@ -22,6 +22,10 @@ export class VideoWindow {
 
     byte(address: number) {
         const banks = this.slots[(address >>> 14) & (this.slots.length - 1)];
+        if (banks.length === 1) {
+            const bank = banks[0];
+            return bank.getUint8(address & (bank.byteLength - 1));
+        }
         let value = 0;
         for (let i = 0; i < banks.length; i++) {
             const bank = banks[i];
@@ -32,6 +36,10 @@ export class VideoWindow {
 
     half(address: number) {
         const banks = this.slots[(address >>> 14) & (this.slots.length - 1)];
+        if (banks.length === 1) {
+            const bank = banks[0];
+            return bank.getUint16(address & (bank.byteLength - 1), true);
+        }
         let value = 0;
         for (let i = 0; i < banks.length; i++) {
             const bank = banks[i];
@@ -43,6 +51,10 @@ export class VideoWindow {
     // Aligned tile words stay within a single 16 KiB mapping.
     word(address: number) {
         const banks = this.slots[(address >>> 14) & (this.slots.length - 1)];
+        if (banks.length === 1) {
+            const bank = banks[0];
+            return bank.getInt32(address & (bank.byteLength - 1), true);
+        }
         let value = 0;
         for (const bank of banks) value |= bank.getUint32(address & (bank.byteLength - 1), true);
         return value;

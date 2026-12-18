@@ -308,3 +308,19 @@ test("POS_TEST seeds relative vertices with signed 12-bit fractions", () => {
     assert.equal(p.vertices[0].x,120 * 16);
     assert.equal(p.vertices[0].y,144 * 16);
 });
+
+test("vertices on the six planes survive strip reuse, while zero W is discarded", () => {
+    const g = new Geometry(), cmd = (op, ...args) => g.execute(op, Int32Array.from(args));
+    cmd(0x29, 0x1f00c0);
+    cmd(0x40, 2);
+    cmd(0x23, xy(-4096, -4096), -4096);
+    cmd(0x23, xy(4096, -4096), 4096);
+    cmd(0x23, xy(-4096, 4096), 0);
+    cmd(0x23, xy(4096, 4096), 0);
+    const submitted = g.swap();
+    assert.deepEqual(submitted.map(p => p.vertices.length), [3, 3]);
+    assert.deepEqual(submitted[0].vertices.map(v => [v.x, v.y]), [[0, 3072], [4096, 3072], [0, 0]]);
+    cmd(0x16, ...new Int32Array(16)); // Zero projection maps all corners to (0,0,0,0).
+    cmd(0x70, 0, 0, 0);
+    assert.equal(g.boxInside, false);
+});

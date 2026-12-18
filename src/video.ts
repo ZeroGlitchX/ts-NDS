@@ -33,7 +33,8 @@ export class Video {
         this.gx = new Gx(this.vram, io[9]);
     }
 
-    get deadline() { return Math.min(this.edge, this.fifoTick, this.gx.deadline); }
+    get lcdDeadline() { return Math.min(this.edge, this.fifoTick); }
+    get deadline() { return Math.min(this.lcdDeadline, this.gx.deadline); }
 
     private enabled(id: number) { return !!(this.power & (id ? 0x200 : 2)); }
 

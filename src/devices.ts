@@ -173,6 +173,8 @@ export class CpuIo {
             if (value !== undefined) this.fill[i] = merge(this.fill[i], offset, width, value);
             return this.fill[i];
         }
+        // Read-only compatibility model for the unused space between DMAFILL and TM0.
+        if (this.id === 9 && reg >= 0xf0 && reg < 0x100 && value === undefined) return 0;
         if (reg >= 0x100 && reg < 0x110) {
             const i = (reg - 0x100) >> 2, timer = this.timers[i];
             this.advance(tick);

@@ -71,7 +71,7 @@ export class Arm extends ArmState {
                 if (size === 2) target = this.executeThumb(this.opcode);
                 else {
                     target = this.executeArm(this.opcode);
-                    if (stop && this.id === 9 && this.pc < 0x02000000 && !this.pending && target === undefined) {
+                    if (stop && this.id === 9 && this.pc < 0x03000000 && !this.pending && target === undefined) {
                         target = this.continueArm(stop);
                     }
                 }
@@ -97,22 +97,24 @@ export class Arm extends ArmState {
         this.tick += this.cycles * (this.id === 9 ? 1 : 2);
     }
 
-    // A straight run in ITCM needs no further fetch grants. Keep the
-    // original decoder and read live words, including self-modifying code.
+    // Stay in the verified ITCM block or I-cache line. Read the live view
+    // so ITCM stores are visible and cached code stays stale until invalidated.
     // Stop at the first branch, external grant, I/O or scheduled edge.
     private continueArm(stop: number) {
         const bus = this.bus, pc = this.pc;
         const user = this.userMode, view = bus.cp15.instructionRam(pc, user);
         if (!view || (pc & 3) || bus.waiting) return;
-        const end = (pc | 511) - 3, little = !bus.cp15.bigEndian;
+        const mask = view.byteLength - 1, end = (pc | Math.min(mask, 511)) - 3;
+        const little = !bus.cp15.bigEndian;
         while (this.pc < end && !bus.reschedule && !bus.grantedRam && this.tick + this.cycles < stop) {
             this.tick += this.cycles;
             this.#issuedAt = this.tick;
             this.cycles = 1;
             this.pc += 4;
+            bus.cp15.writeThrough = false; // Same reset as a normal instruction fetch.
             const r = this.registers;
             r[15] = this.pc + 8;
-            const op = this.opcode = view.getUint32(this.pc & (view.byteLength - 1), little);
+            const op = this.opcode = view.getUint32(this.pc & mask, little);
             const type = op >>> 20, rd = (op >>> 12) & 15, rn = (op >>> 16) & 15;
             // Common unconditional integer and table operations. Leave all
             // flag writes, PC loads, writeback and other shifts to the decoder.
