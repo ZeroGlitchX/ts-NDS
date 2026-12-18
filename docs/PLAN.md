@@ -1,0 +1,79 @@
+# ts-NDS milestones
+
+[Console preview](../README.md) · [Hardware references and experiments](TECHNICAL.md)
+
+**First playable profile** — One retail NTR-001 in DS mode, one Slot-1 card, open lid, one stylus, no wireless peer or Slot-2 peripheral. Use a generated dual-program test first. Direct entry will have documented initial registers and memory. Firmware boot is a separate path. DSi, 2DS and 3DS execution are outside this project.
+
+## 0. Console and scope
+
+- [x] Protect local media and firmware. Build an independent strict TypeScript project and one portable HTML page.
+- [x] Stack two 256 × 192 screens in one silver portrait shell with a thin divider and front L/R buttons. Keep the touch sensor on the lower LCD. Exercise the four face buttons, both shoulders, Start, Select, directions and diagonals.
+- [x] Check profile selection, raw axes, guided tests, remapping, Apply, Cancel, reconnect, blocked access, keyboard focus and simultaneous stylus input.
+- [x] Test header checks, invalid replacement, eject, speaker test, saved settings, both themes and the [architecture diagram](../assets/nds-architecture.svg).
+
+**Evidence** — [Preview verification](TECHNICAL.md#preview-verification) covers generated fixtures and offline browser checks. Physical pads, audible speaker balance and real touchscreen feel still need hands-on confirmation.
+
+## 1. Two entry points and a message
+
+- [x] Generate a logo-free test image with separate ARM9 and ARM7 binaries. Validate memory destinations, set explicit direct-entry state and fetch instructions from different addresses.
+- [x] Start with the minimal ARM instructions needed for [the IPC experiment](TECHNICAL.md#first-experiment). Record CPU, address, instruction, machine time and each visible memory transaction. Stop on an unsupported opcode or trace budget.
+
+**Exit check** — ARM9 sends 41. ARM7 receives it and returns 42. ARM9 writes 42 to the agreed RAM word. A disabled sender must time out at a named step. Repeat in Node with no browser dependency.
+
+**Verified** — Node 22.22.1, generated direct entry. `npm run trace` recorded 55 instruction fetches and 22 data transfers. ARM9 wrote 42 at tick 35 and reached its self-loop at tick 36. The disabled sender timed out at tick 100,000 with ARM7 waiting for the request and result RAM unchanged. Repeated positive runs produced identical traces. [The verification record](TECHNICAL.md#milestone-1-verification) separates these model ticks from hardware timing.
+
+## 2. Processors, memory and time
+
+- [ ] Complete ARMv4T on ARM7 and the ARMv5TE extensions on ARM9 including exception entry, banked registers, Thumb transitions, saturation and DSP operations. Test CP15, caches, protection and tightly coupled memory.
+- [ ] Add per-CPU bus maps, shared WRAM assignment, contention, independent DMA, timers, interrupts, division, square root and halt/wake. Preserve same-tick ordering in traces.
+
+**Exit check** — Exercise a conflicting RAM access, a masked FIFO interrupt and a DMA transfer that delays only its owner. Match an instrumented hardware trace before claiming exact timing.
+
+## 3. Two native images
+
+- [ ] Schedule LCD edges, VRAM banks A–I, palettes and sprites. Implement both 2D engines, priority, windows, blending and brightness. Route outputs with POWCNT1 and implement display capture.
+- [ ] Generate distinct tile and bitmap patterns and move a sprite across a scanline boundary.
+
+**Exit check** — Hash both native outputs before and after swapping screens. Verify a capture into a remapped bank, HBlank DMA and a VCOUNT interrupt against expected scanlines.
+
+## 4. Card boot and stylus
+
+- [ ] Implement the Slot-1 command interface, data-ready DMA, bus ownership, filesystem and overlay reads as requested by software. Add documented direct-boot services and a separate optional path for locally supplied firmware.
+- [ ] Implement ARM7 SPI, firmware calibration, pen IRQ, key IRQs, real-time clock, lid transitions and power state. Make unsupported services report the caller and operation.
+
+**Exit check** — Start a generated program that reads a second data block and draws calibrated taps at four corners and center. Swap the display engines and confirm touches remain on the lower glass. Reproduce sleep and wake with recorded inputs.
+
+## 5. Stereo sound and microphone
+
+- [ ] Implement channel timers, PCM, IMA ADPCM, PSG, noise, looping, panning, bias and both sound capture units. Use known samples for microphone tests. Make live microphone access opt-in.
+- [ ] Feed bounded stereo output to the browser. Separate sample generation from presentation rate.
+
+**Exit check** — Hash native samples and captured buffers, test one-shot and loop boundaries, then measure pause, resume, tab suspension and device-rate changes for stale audio.
+
+## 6. Geometry and 3D composition
+
+- [ ] Schedule geometry FIFO pressure, packed commands, fixed-point transforms, clipping, lighting, textures, depth, polygon IDs, transparency, edge marking and fog.
+- [ ] Feed the rasterized result into engine A and test display capture with both LCD assignments.
+
+**Exit check** — Compare polygon lists, selected depth values and paired screen hashes for intersecting textured triangles, a translucent edge and a captured frame. Confirm that stalls affect guest time.
+
+## 7. Play a repeatable scene
+
+- [ ] Connect the core to the preview. Validate a candidate session before replacing the running game. Enable Pause, Reset and Eject with explicit clock and audio behavior.
+- [ ] Record a deterministic sequence through a screen transition, stylus action and audio change. Track tested game revision, board, boot profile and first divergence separately.
+
+**Exit check** — Replay at least 600 frames twice with identical input timestamps and compare both native screens, audio and state. Establish a desktop median and 95th percentile before optimizing.
+
+## 8. Preserve progress
+
+- [ ] Implement observed card save protocols and sizes independently of snapshots. Identify normalized media by content. Offer raw device **Import .sav** and **Export .sav** with backup, validation, overwrite confirmation, cancellation and offline fallback.
+- [ ] Add nine per-game persistent states and a session quick save. Version the format. Capture both CPUs, timing queues, partial transfers, graphics, audio, RTC and touch state. Protect newer card progress on state restore.
+
+**Exit check** — Save in a game, export, import in a clean profile, restart and load the result. Check byte equality, wrong sizes, cancellation, blocked storage, cross-game isolation and recovery from interrupted writes. Repeat the replay test from a state in the middle of a transfer.
+
+## 9. Accuracy and packaging
+
+- [ ] Compare documented homebrew and measured hardware results. Separate unsupported devices, Slot-2 expansions, GBA mode and wireless experiments from verified DS support.
+- [ ] Recheck physical controllers and touch, architecture labels, local media exclusions, font notices and both offline entry points from a clean checkout.
+
+**Exit check** — Publish a compatibility table with measured limits, a reproducible build record and an artifact digest. Verify any published standalone download separately.
