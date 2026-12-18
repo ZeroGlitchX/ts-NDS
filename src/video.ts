@@ -1,3 +1,4 @@
+import { Gx } from "./gx.js";
 import { merge, type CpuIo } from "./devices.js";
 import { blend, brightness, Engine2D, rgb555, rgb666 } from "./engine2d.js";
 import type { CpuId, Width } from "./ipc.js";
@@ -8,6 +9,7 @@ const blank9 = 1606 * 2, blank7 = 1613 * 2;
 const heights = [128, 64, 128, 192];
 
 export class Video {
+    readonly gx: Gx;
     readonly vram = new Vram();
     readonly engines = [new Engine2D(this.vram, 0), new Engine2D(this.vram, 1)];
     readonly upper = new Uint32Array(256 * 192);
@@ -27,9 +29,11 @@ export class Video {
     line = 0;
     frame = 0;
 
-    constructor(private readonly io: Record<CpuId, CpuIo>) {}
+    constructor(private readonly io: Record<CpuId, CpuIo>) {
+        this.gx = new Gx(this.vram, io[9]);
+    }
 
-    get deadline() { return Math.min(this.edge, this.fifoTick); }
+    get deadline() { return Math.min(this.edge, this.fifoTick, this.gx.deadline); }
 
     private enabled(id: number) { return !!(this.power & (id ? 0x200 : 2)); }
 
@@ -69,7 +73,10 @@ export class Video {
             return this.status[cpu] | this.line << 16;
         }
         if (reg === 0x304) {
-            if (value !== undefined) this.power = merge(this.power, offset, width, value) & 0x820f;
+            if (value !== undefined) {
+                this.power = merge(this.power, offset, width, value) & 0x820f;
+                this.gx.power(this.power);
+            }
             return this.power;
         }
         if (reg === 0x64) {
@@ -134,7 +141,9 @@ export class Video {
         const lcd = this.vram.lcd;
         for (let x = 0; x < width; x++) {
             // Capture taps engine A before LCD routing and master brightness.
-            const a = c & 0x01000000 ? 0 : rgb555(this.engines[0].line[x]) | 0x8000;
+            const raw = this.power & 4 ? this.gx.renderer.color[this.line * 256 + x] : 0;
+            const a = c & 0x01000000 ? rgb555(raw) | (raw >>> 18 ? 0x8000 : 0)
+                : rgb555(this.engines[0].line[x]) | 0x8000;
             let result = a;
             if (source) {
                 const b = c & 0x02000000 ? this.fifoLine[x] : lcd.half(src + ((read + x * 2) & 0x1ffff));
@@ -155,7 +164,7 @@ export class Video {
             screen.fill(0x3ffff, row, row + 256);
             return;
         }
-        if (mode === 1 || (!id && this.capturing)) engine.draw(this.line);
+        if (mode === 1 || (!id && this.capturing)) engine.draw(this.line, !id && (this.power & 4) ? this.gx.renderer.color : undefined);
         const base = ((display >>> 18) & 3) * 0x20000 + row * 2;
         const master = engine.master, amount = Math.min(16, master & 31), effect = master >>> 14;
         if (!mode) screen.fill(0x3ffff, row, row + 256);
@@ -183,7 +192,10 @@ export class Video {
             this.line = 0;
             this.frame++;
         }
-        if (this.line === 192) this.fifoRead = this.fifoWrite = 0;
+        if (this.line === 192) {
+            this.fifoRead = this.fifoWrite = 0;
+            this.gx.vblank(this.start);
+        }
         if (this.line === 192 && this.capturing) {
             this.capture &= 0x7fffffff;
             this.capturing = false;
@@ -207,7 +219,8 @@ export class Video {
 
     advance(tick: number) {
         while (this.deadline <= tick) {
-            if (this.fifoTick < this.edge) this.drain();
+            if (this.gx.deadline === this.deadline) this.gx.advance(this.gx.deadline);
+            else if (this.fifoTick < this.edge) this.drain();
             else if (this.edge === this.start + blank9) {
                 if (this.line < 192) {
                     const swap = this.power & 0x8000;

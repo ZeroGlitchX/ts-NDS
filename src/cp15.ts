@@ -69,7 +69,10 @@ class Cache {
     }
 }
 
-function tcmSize(value: number) { return 512 * 2 ** ((value >>> 1) & 31); }
+// Both fields use a five-bit exponent. Decode once, including the 4 GiB
+// region and large TCM mirrors which would overflow a 32-bit shift.
+const sizes = Float64Array.from({ length: 32 }, (_, n) => 2 ** (n + 1));
+function tcmSize(value: number) { return 256 * sizes[(value >>> 1) & 31]; }
 
 export class Cp15 {
     private readonly itcm = new DataView(new ArrayBuffer(32768));
@@ -88,6 +91,8 @@ export class Cp15 {
         this.icache = new Cache(64, memory);
         this.dcache = new Cache(32, memory);
     }
+
+    isDataTcm(view: DataView) { return view === this.dtcm; }
 
     get vectors() { return this.control & 0x2000 ? 0xffff0000 : 0; }
     get interwork() { return !(this.control & 0x8000); }
@@ -115,6 +120,7 @@ export class Cp15 {
     }
 
     write(crn: number, crm: number, op: number, value: number) {
+        this.#fetchTag = this.#dataTag = this.#dtcmTag = -1;
         if (crn === 6 && crm < 8 && op === 0) {
             this.regions[crm] = value & 0xfffff03f;
             return true;
@@ -147,30 +153,81 @@ export class Cp15 {
         return true;
     }
 
+    // MPU permissions are constant within a 4 KiB page. Data accesses
+    // often revisit the same page even as the instruction stream moves.
+    #dataTag = -1;
+    #dataRegion = 0;
     private check(address: number, instruction: number, write: boolean, user: boolean) {
+        const tag = (address >>> 12) * 4 + Number(write) * 2 + Number(user);
+        if (!instruction && tag === this.#dataTag) return this.#dataRegion;
         for (let i = 7; i >= 0; i--) {
             const region = this.regions[i];
             if (!(region & 1)) continue;
-            const size = 2 ** (1 + ((region >>> 1) & 31));
+            const size = sizes[(region >>> 1) & 31];
             if (size < 4096 || ((address ^ region) >>> 0) >= size) continue;
             const ap = (this.permissions[instruction] >>> (4 * i)) & 15;
             if (ap === 3 || (ap === 1 && !user) || (ap === 2 && (!write || !user)) ||
-                (!write && (ap === 6 || (ap === 5 && !user)))) return 1 << i;
+                (!write && (ap === 6 || (ap === 5 && !user)))) {
+                if (!instruction) {
+                    this.#dataTag = tag;
+                    this.#dataRegion = 1 << i;
+                }
+                return 1 << i;
+            }
             break;
         }
         throw new ProtectionFault("ARM9 protection fault");
+    }
+
+    // The I-cache only replaces lines on fetch. Reuse its last mapping
+    // within a line until another fetch or a CP15 write. Include privilege
+    // in the key and keep the live view so ITCM stores remain visible.
+    #fetchTag = -1;
+    #fetchView?: DataView;
+    fetch(address: number, user: boolean) {
+        const tag = (address >>> 5) * 2 + Number(user);
+        this.writeThrough = false;
+        if (tag !== this.#fetchTag) {
+            this.#fetchView = this.map(address, true, false, user);
+            this.#fetchTag = tag;
+        }
+        return this.#fetchView;
+    }
+
+    // The minimum TCM window is 512 bytes, and MPU boundaries are
+    // 4 KiB aligned. Stay inside the last successfully fetched block.
+    instructionRam(address: number, user: boolean) {
+        if (this.#fetchView === this.itcm && this.#fetchTag >= 0 &&
+            (this.#fetchTag >>> 5) === (address >>> 9) && (this.#fetchTag & 1) === Number(user)) return this.itcm;
+        return undefined;
+    }
+
+    // Only reuse a mapping after a real data read has passed the MPU.
+    // Use complete 4 KiB pages, with the same MPU permissions throughout.
+    #dtcmTag = -1;
+    localByte(address: number, user: boolean) {
+        if (this.#dtcmTag === (address >>> 12) * 2 + Number(user)) {
+            return this.dtcm.getUint8(address & 0x3fff);
+        }
+        return undefined;
     }
 
     // A write-through hit updates both the returned view and external RAM.
     writeThrough = false;
     map(address: number, fetch: boolean, write: boolean, user: boolean) {
         this.writeThrough = false;
+        if (fetch) this.#fetchTag = -1;
         const c = this.control, instruction = Number(fetch);
         const region = c & 1 ? this.check(address, instruction, write, user) : 0;
         if ((c & 0x40000) && (write || !(c & 0x80000)) && address < tcmSize(this.itcmConfig)) return this.itcm;
         if (!fetch && (c & 0x10000) && (write || !(c & 0x20000))) {
             const offset = address - ((this.dtcmConfig & ~4095) >>> 0);
-            if (offset >= 0 && offset < tcmSize(this.dtcmConfig)) return this.dtcm;
+            const size = tcmSize(this.dtcmConfig);
+            if (offset >= 0 && offset < size) {
+                // ITCM can overlap part of page zero and takes priority.
+                if (!write && size >= 4096 && address >= 4096) this.#dtcmTag = (address >>> 12) * 2 + Number(user);
+                return this.dtcm;
+            }
         }
         if (!(region & this.cacheable[instruction])) return undefined;
         if (fetch) return c & 0x1000 ? this.icache.access(address, false, false) : undefined;

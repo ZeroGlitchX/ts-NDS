@@ -1,3 +1,4 @@
+import { blend3d } from "./renderer.js";
 import { merge } from "./devices.js";
 import type { Width } from "./ipc.js";
 import { Objects, pixel } from "./objects.js";
@@ -108,45 +109,115 @@ export class Engine2D {
         return this.colors.half(slot * 8192 + (entry >>> 12) * 512 + pen * 2) & 0x7fff;
     }
 
-    private text(bg: number, control: number, x: number, y: number) {
-        const wide = !!(control & 0x4000), tall = !!(control & 0x8000);
-        const u = (x + this.regs.getUint16(0x10 + bg * 4, true)) & (wide ? 511 : 255);
-        const v = (y + this.regs.getUint16(0x12 + bg * 4, true)) & (tall ? 511 : 255);
-        const block = (u >> 8) + (v >> 8) * (wide ? 2 : 1);
-        const map = ((this.display >>> 27) & 7) * 65536 + (((control >>> 8) & 31) + block) * 2048;
-        const entry = this.tiles.half(map + ((v & 248) << 3) + ((u & 248) >> 2));
-        return this.tile(bg, control, u, v, entry, !!(control & 128));
+    // Work rows are recomputed for each scanline. VRAM, scroll or palette
+    // changes during HBlank are visible on the very next line.
+    readonly #rows = Array.from({length: 4}, () => new Int32Array(256));
+
+    // Aligned text and 1:1 extended backgrounds can fetch all eight pens
+    // from one map entry. Keep individual sampling for rotation and mosaic.
+    private tileRow(bg: number, control: number, x: number, v: number, entry: number, wide: boolean, key: number) {
+        const row = this.#rows[bg], flip = entry & 0x400;
+        const base = ((this.display >>> 24) & 7) * 65536 + ((control & 60) << 12);
+        const line = (entry & 1023) * 8 + ((entry & 0x800 ? ~v : v) & 7);
+        const start = base + line * (wide ? 8 : 4);
+        let bits = this.tiles.word(start);
+        const high = wide ? this.tiles.word(start + 4) : 0;
+        if (!(bits | high)) {
+            row.fill(0, x, x + 8);
+            return;
+        }
+        const extended = wide && (this.display & 0x40000000);
+        const slot = bg < 2 && control & 0x2000 ? bg + 2 : bg;
+        const palette = extended ? slot * 8192 + (entry >>> 12) * 512 : wide ? 0 : (entry >>> 12) * 32;
+        let dst = flip ? x + 7 : x;
+        for (let i = 0; i < 8; i++, dst += flip ? -1 : 1) {
+            if (wide && i === 4) bits = high;
+            const pen = bits & (wide ? 255 : 15);
+            bits >>>= wide ? 8 : 4;
+            const offset = palette + pen * 2;
+            const color = extended ? this.colors.half(offset) : this.palette.getUint16(offset, true);
+            row[dst] = pen ? key | (color & 0x7fff) : 0;
+        }
     }
 
-    private transformed(bg: number, control: number, x: number, rewind: number, mode: number) {
-        const i = (bg - 2) * 2, matrix = 0x20 + i * 8, r = this.regs;
-        let u = signed28(this.refs[i] + r.getInt16(matrix, true) * x - r.getInt16(matrix + 2, true) * rewind) >> 8;
-        let v = signed28(this.refs[i + 1] + r.getInt16(matrix + 4, true) * x - r.getInt16(matrix + 6, true) * rewind) >> 8;
+    private textRow(bg: number, control: number, y: number, step: number) {
+        const row = this.#rows[bg], wide = !!(control & 0x4000), colors = !!(control & 128);
+        const scroll = this.regs.getUint16(0x10 + bg * 4, true);
+        const v = (y + this.regs.getUint16(0x12 + bg * 4, true)) & (control & 0x8000 ? 511 : 255);
+        const map = ((this.display >>> 27) & 7) * 65536 + ((control & 0x1f00) << 3)
+            + (v >> 8) * (wide ? 4096 : 2048) + ((v & 248) << 3);
+        const priority = pixel(control & 3, bg, 0);
+        for (let x = 0; x < 256;) {
+            const u = (x + scroll) & (wide ? 511 : 255);
+            const entry = this.tiles.half(map + ((u & 256) << 3) + ((u & 248) >> 2));
+            if (step === 1 && !(u & 7) && x <= 248) {
+                this.tileRow(bg, control, x, v, entry, colors, priority);
+                x += 8;
+                continue;
+            }
+            const end = x + 8 - (u & 7);
+            do {
+                const color = this.tile(bg, control, x + scroll, v, entry, colors);
+                const p = color < 0 ? 0 : priority | color;
+                if (step === 1) row[x] = p;
+                else row.fill(p, x, x + step);
+                x += step;
+            } while (x < end && x < 256);
+        }
+    }
+
+    private affineRow(bg: number, control: number, rewind: number, step: number, mode: number) {
+        const row = this.#rows[bg], i = (bg - 2) * 2, matrix = 0x20 + i * 8, r = this.regs;
+        const dx = r.getInt16(matrix, true) * step, dy = r.getInt16(matrix + 4, true) * step;
+        let a = this.refs[i] - r.getInt16(matrix + 2, true) * rewind;
+        let b = this.refs[i + 1] - r.getInt16(matrix + 6, true) * rewind;
         const size = control >>> 14, ext = extended[mode] & (1 << bg);
         const bitmap = ext && (control & 128);
         let w = 128 << size, h = w;
         if (mode === 6) {
-            if (size > 1) return -1;
+            if (size > 1) { row.fill(0); return; }
             w = 512 << size;
             h = 1024 >> size;
         } else if (bitmap) {
             w = bitmapWidths[size];
             h = bitmapHeights[size];
         }
-        if (!(control & 0x2000) && (u < 0 || v < 0 || u >= w || v >= h)) return -1;
-        u &= w - 1;
-        v &= h - 1;
-        if (mode === 6) return this.indexed(this.tiles.byte(v * w + u));
-        if (bitmap) {
-            const base = (control & 0x1f00) << 6, dot = v * w + u;
-            if (!(control & 4)) return this.indexed(this.tiles.byte(base + dot));
-            const color = this.tiles.half(base + dot * 2);
-            return color & 0x8000 ? color & 0x7fff : -1;
-        }
+        const priority = pixel(control & 3, bg, 0);
         const map = ((this.display >>> 27) & 7) * 65536 + ((control & 0x1f00) << 3);
-        const pos = (v >> 3) * (w >> 3) + (u >> 3);
-        const entry = ext ? this.tiles.half(map + pos * 2) : this.tiles.byte(map + pos);
-        return this.tile(bg, control, u, v, entry, true);
+        const base = (control & 0x1f00) << 6;
+        if (ext && !bitmap && step === 1 && dx === 256 && !dy) {
+            const u = signed28(a) >> 8, v = signed28(b) >> 8;
+            if (!(u & 7) && u >= 0 && u + 256 <= w && v >= 0 && v < h) {
+                const first = map + ((v >> 3) * (w >> 3) + (u >> 3)) * 2;
+                for (let x = 0; x < 256; x += 8) {
+                    this.tileRow(bg, control, x, v, this.tiles.half(first + (x >> 2)), true, priority);
+                }
+                return;
+            }
+        }
+        for (let x = 0; x < 256; x += step, a += dx, b += dy) {
+            const u = signed28(a) >> 8, v = signed28(b) >> 8;
+            let color = -1;
+            if (control & 0x2000 || (u >= 0 && v >= 0 && u < w && v < h)) {
+                const tx = u & (w - 1), ty = v & (h - 1);
+                if (mode === 6) color = this.indexed(this.tiles.byte(ty * w + tx));
+                else if (bitmap) {
+                    const dot = ty * w + tx;
+                    if (!(control & 4)) color = this.indexed(this.tiles.byte(base + dot));
+                    else {
+                        const word = this.tiles.half(base + dot * 2);
+                        if (word & 0x8000) color = word & 0x7fff;
+                    }
+                } else {
+                    const pos = (ty >> 3) * (w >> 3) + (tx >> 3);
+                    const entry = ext ? this.tiles.half(map + pos * 2) : this.tiles.byte(map + pos);
+                    color = this.tile(bg, control, tx, ty, entry, true);
+                }
+            }
+            const p = color < 0 ? 0 : priority | color;
+            if (step === 1) row[x] = p;
+            else row.fill(p, x, x + step);
+        }
     }
 
     private windowMask(x: number, y: number, display: number) {
@@ -157,40 +228,62 @@ export class Engine2D {
         return r.getUint8(0x4a);
     }
 
-    private effects(top: number, below: number, control: number) {
-        const color = rgb666(top), effect = (control >> 6) & 3;
+    private effects(top: number, below: number, control: number, three: number) {
+        // Bit 15 is free in the 2D priority key. A marked layer keeps its
+        // original six-bit channels and five-bit alpha through composition.
+        const color = top & 0x8000 ? three & 0x3ffff : rgb666(top);
+        if (!control) return color;
+        const effect = (control >> 6) & 3;
+        const second = below & 0x8000 ? three & 0x3ffff : rgb666(below);
         const selected = control & (1 << ((top >> 16) & 7)), alpha = (top >>> 19) & 31;
-        if ((alpha || (selected && effect === 1)) && below && (control & (0x100 << ((below >> 16) & 7)))) {
-            if (alpha && alpha <= 16) return blend(color, rgb666(below), alpha, 16 - alpha);
+        const target = below && (control & (0x100 << ((below >> 16) & 7)));
+        if ((top & 0x8000) && target && (three >>> 18) < 31) return blend3d(color, second, three >>> 18);
+        if ((alpha || (selected && effect === 1)) && target && !(top & 0x8000)) {
+            if (alpha && alpha <= 16) return blend(color, second, alpha, 16 - alpha);
             const weights = this.regs.getUint16(0x52, true);
-            return blend(color, rgb666(below), Math.min(16, weights & 31), Math.min(16, weights >>> 8));
+            return blend(color, second, Math.min(16, weights & 31), Math.min(16, weights >>> 8));
         }
         if (selected && effect >= 2) return brightness(color, Math.min(16, this.regs.getUint8(0x54)), effect === 2);
         return color;
     }
 
-    draw(y: number) {
+    draw(y: number, image?: Uint32Array) {
         const display = this.display, mode = display & 7, r = this.regs;
         const mosaic = r.getUint16(0x4c, true), mx = (mosaic & 15) + 1, my = ((mosaic >> 4) & 15) + 1;
         const backdrop = pixel(4, 5, this.palette.getUint16(0, true)), effects = r.getUint16(0x50, true);
         let enabled = text[mode] | affine[mode] | extended[mode] | 16;
         if (mode === 6 && !this.id) enabled |= 4;
-        if (display & 8) enabled &= ~1; // Engine A's 3D input is transparent until Milestone 6.
+        const is3d = !!(display & 8);
+        if (is3d) enabled = image ? enabled | 1 : enabled & ~1;
+        const scroll = r.getUint16(0x10, true);
         enabled &= display >>> 8;
         if (enabled & 16) this.objects.scan(y, display, mosaic);
+        for (let bg = 0; bg < 4; bg++) {
+            if (!(enabled & (1 << bg)) || (is3d && !bg)) continue;
+            const control = r.getUint16(8 + bg * 2, true);
+            const step = control & 64 ? mx : 1, rewind = control & 64 ? y % my : 0;
+            if (text[mode] & (1 << bg)) this.textRow(bg, control, y - rewind, step);
+            else this.affineRow(bg, control, rewind, step, mode);
+        }
+        const key3d = pixel(r.getUint16(8, true) & 3, 0, 0) | 0x8000;
         for (let x = 0; x < 256; x++) {
             const mask = display & 0xe000 ? this.windowMask(x, y, display) : 63;
             const layers = enabled & mask;
             const obj = layers & 16 ? this.objects.pixels[x] : 0;
-            let top = obj || backdrop, below = obj ? backdrop : 0;
+            let top = obj || backdrop, below = obj ? backdrop : 0, three = 0;
             for (let bits = layers & 15; bits; bits &= bits - 1) {
                 const bg = 31 - Math.clz32(bits & -bits);
-                const control = r.getUint16(8 + bg * 2, true);
-                const sx = control & 64 ? x - x % mx : x, dy = control & 64 ? y % my : 0;
-                const color = text[mode] & (1 << bg) ? this.text(bg, control, sx, y - dy)
-                    : this.transformed(bg, control, sx, dy, mode);
-                if (color < 0) continue;
-                const p = pixel(control & 3, bg, color);
+                let p: number;
+                if (!bg && is3d) {
+                    const u = (x + scroll) & 511;
+                    if (u >= 256) continue;
+                    three = image![y * 256 + u];
+                    if (!(three >>> 18)) continue;
+                    p = key3d;
+                } else {
+                    p = this.#rows[bg][x];
+                    if (!p) continue;
+                }
                 if (p < top) {
                     below = top;
                     top = p;
@@ -198,7 +291,7 @@ export class Engine2D {
             }
             // A translucent OBJ can still blend inside an effects-disabled window.
             const control = mask & 32 ? effects : effects & 0x3f00;
-            this.line[x] = control ? this.effects(top, below, control) : rgb666(top);
+            this.line[x] = this.effects(top, below, control, three);
         }
         for (let i = 0; i < 4; i++) {
             const param = 0x22 + (i >> 1) * 16 + (i & 1) * 4;

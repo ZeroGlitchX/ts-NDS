@@ -75,9 +75,9 @@
                 </svg>
                 <div class="cart-text">
                     <strong id="info-title">No game card</strong>
-                    <span id="metadata" role="status">Preview a local .nds file</span>
+                    <span id="metadata" role="status">Load or drop a local .nds file</span>
                 </div>
-                <span id="info-status" hidden>Preview</span>
+                <span id="info-status" hidden>Loading</span>
                 <button id="eject" title="Eject card" aria-label="Eject card" hidden>
                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14l8-10 8 10zM4 19h16"/></svg>
                 </button>
@@ -142,6 +142,14 @@
                     <button id="save-state" title="Save to the selected slot" disabled>Save</button>
                     <button id="load-state" title="Load the selected slot" disabled>Load</button>
                 </div>
+                <div class="row state cartridge">
+                    <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V3h12l4 4v14zM8 3v9h8V3M9 18h6"/></svg><span id="save-type">Cartridge</span></h2>
+                    <input id="save-file" type="file" accept=".sav" hidden>
+                    <button id="import-save" disabled>Import .sav</button>
+                    <button id="export-save" disabled>Export .sav</button>
+                </div>
+                <p id="save-notice" role="status" hidden></p>
+                <p id="save-warning" role="alert" hidden></p>
                 <p id="storage-warning" role="alert" hidden>Storage is unavailable. Settings will last for this session.</p>
                 <div class="row">
                     <h2>
@@ -173,8 +181,11 @@
     <dialog id="help" aria-labelledby="help-title">
         <div class="eyebrow"><i aria-hidden="true"></i>ts-NDS</div>
         <h2 id="help-title">Controls</h2>
-        <p>This preview reads DS game card headers. Game execution, save states and in-game saves are still in development.</p>
-        <p>Draw on the lower screen with a finger, pen or mouse. Hold buttons or slide across the D-pad at the same time. Clear erases the drawing. Test plays a stereo chime through the DS mixer. Enable the microphone to check its level locally. Hiding the page turns it off.</p>
+        <p>Load or drop a local .nds card to start. Pause freezes play. Reset restarts the card. Eject returns to standby. Game support is experimental.</p>
+        <p>Use Shift + 1–9 to save a state and 1–9 to load. F5 saves a quick state and F8 loads it until eject or reload. A dot marks an occupied slot.</p>
+        <p>Cartridge saves update automatically. Export .sav backs up the game’s own data. Import .sav replaces it and restarts the card. If a state has different cartridge data, export that timeline to keep it.</p>
+        <p>Use a finger, pen or mouse on the lower screen. In standby you can draw and clear the lake. During play, touches go to the card. Slide across the D-pad for diagonals.</p>
+        <p>Test sound in standby or while paused. Enabling the microphone sends local audio to the running card. Hiding the page turns it off and pauses play.</p>
         <dl id="key-guide"></dl>
         <p>Connect a controller and press a button, then open <strong>Gamepad → Set up</strong>. DS positions use the right button for A and the lower button for B. Xbox labels match the letters on the pad. Use <strong>Test buttons</strong> to map a raw controller.</p>
         <form method="dialog" class="pad-footer"><button class="primary">Done</button></form>

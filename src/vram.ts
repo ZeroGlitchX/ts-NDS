@@ -6,11 +6,17 @@ const page = 0x4000;
 
 export class VideoWindow {
     private readonly slots: DataView[][];
+    #revision = 0;
+    get revision() { return this.#revision; }
     constructor(pages: number) {
         this.slots = Array.from({ length: pages }, () => []);
     }
-    clear() { for (const slot of this.slots) slot.length = 0; }
+    clear() {
+        this.#revision++;
+        for (const slot of this.slots) slot.length = 0;
+    }
     map(bank: DataView, first = 0, pages = bank.byteLength / page) {
+        this.#revision++;
         for (let i = 0; i < pages; i++) this.slots[first + i].push(bank);
     }
 
@@ -34,7 +40,16 @@ export class VideoWindow {
         return value;
     }
 
+    // Aligned tile words stay within a single 16 KiB mapping.
+    word(address: number) {
+        const banks = this.slots[(address >>> 14) & (this.slots.length - 1)];
+        let value = 0;
+        for (const bank of banks) value |= bank.getUint32(address & (bank.byteLength - 1), true);
+        return value;
+    }
+
     write(address: number, width: Width, value: number) {
+        this.#revision++;
         const banks = this.slots[(address >>> 14) & (this.slots.length - 1)];
         for (const bank of banks) {
             const offset = address & (bank.byteLength - 1);
@@ -55,9 +70,12 @@ export class Vram {
     readonly obj = [new VideoWindow(16), new VideoWindow(8)];
     readonly bgColors = [new VideoWindow(2), new VideoWindow(2)];
     readonly objColors = [new VideoWindow(1), new VideoWindow(1)];
+    readonly texture = new VideoWindow(32);
+    readonly textureColors = new VideoWindow(8);
     readonly lcd = new VideoWindow(64);
     private readonly arm7 = new VideoWindow(16);
-    private readonly views = [...this.bg, ...this.obj, this.lcd, this.arm7, ...this.bgColors, ...this.objColors];
+    private readonly views = [...this.bg, ...this.obj, this.lcd, this.arm7, ...this.bgColors, ...this.objColors,
+        this.texture, this.textureColors];
     status = 0;
 
     // WRAMCNT occupies byte 7 between banks G and H.
@@ -80,7 +98,7 @@ export class Vram {
         return c[7] | c[8] << 8;
     }
 
-    private remap() {
+    remap() {
         for (const view of this.views) view.clear();
         this.status = 0;
         let lcdPage = 0;
@@ -99,10 +117,12 @@ export class Vram {
                         this.status |= 1 << (i - 2);
                     }
                 }
+                if (mode === 3) this.texture.map(bank, slot * 8);
                 if (mode === 4) (i === 2 ? this.bg[1] : this.obj[1]).map(bank);
             } else if (i === 4) { // E
                 if (mode === 1) this.bg[0].map(bank);
                 if (mode === 2) this.obj[0].map(bank);
+                if (mode === 3) this.textureColors.map(bank);
                 if (mode === 4) this.bgColors[0].map(bank, 0, 2);
             } else if (i < 7) { // F/G skip address bit 15
                 if (mode === 1 || mode === 2) {
@@ -111,6 +131,7 @@ export class Vram {
                     target.map(bank, start);
                     target.map(bank, start + 2);
                 }
+                if (mode === 3) this.textureColors.map(bank, (slot & 1) | ((slot & 2) << 1));
                 if (mode === 4) this.bgColors[0].map(bank, slot & 1);
                 if (mode === 5) this.objColors[0].map(bank);
             } else if (i === 7) { // H

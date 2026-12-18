@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1248 1118" width="1248" height="1118" role="img" aria-labelledby="title desc">
   <title id="title">Inside ts-NDS</title>
-  <desc id="desc">The headless ARM9 and ARM7 cores share main RAM, exchange FIFO messages and have independent DMA, timer and interrupt controllers. Slot-1 supplies data by DMA. ARM7 reads the calibrated pen over SPI. Two 2D engines can swap LCDs while the sensor stays on the lower glass. ARM7 controls 16 voices and two capture units. The browser preview tests the mixer, optional microphone input, controls, both canvases and card inspection.</desc>
+  <desc id="desc">The ARM9 and ARM7 cores share main RAM, exchange FIFO messages and have independent DMA, timer and interrupt controllers. Slot-1 supplies data by DMA and accesses EEPROM or flash over AUXSPI. ARM7 reads the calibrated pen over SPI. The ARM9 geometry FIFO feeds the 3D renderer and engine A. The two display engines can swap LCDs while the sensor stays on the lower glass. ARM7 controls 16 voices and two capture units. The browser worker runs local cards and exchanges controls, LCD frames, optional microphone samples and stereo output with the page. IndexedDB stores per-card progress and nine state slots.</desc>
   <defs>
     <linearGradient id="night" x2="1" y2=".3">
       <stop stop-color="#10233f"/><stop offset="1" stop-color="#235b93"/>
@@ -68,14 +68,14 @@
   </g>
   <text x="48" y="222" class="label">DS HARDWARE TARGET</text>
   <path d="M335 216H860" stroke="#cfd1e3" stroke-width="2"/>
-  <text x="1200" y="222" class="code" text-anchor="end">Milestone 5 · Sound and mic</text>
+  <text x="1200" y="222" class="code" text-anchor="end">Milestone 9 · DS mode</text>
   <g transform="translate(48 244)">
     <rect width="364" height="160" rx="16" fill="white" stroke="#d7d8e8" stroke-width="2"/>
     <path class="icon" transform="translate(23 22)" d="M1 4h26v21H1z M6 4v5h16V4 M6 25v-5h16v5 M10 21v4m4-4v4m4-4v4"/>
     <text x="66" y="46" class="heading">Slot-1 card</text>
-    <text x="23" y="82" class="body">Header and two programs</text>
+    <text x="23" y="82" class="body">ROM, EEPROM or flash</text>
     <text x="23" y="108" class="body">Data-ready DMA and IRQs</text>
-    <text x="23" y="139" class="code">src/slot1.ts · src/nitro.ts</text>
+    <text x="23" y="139" class="code">src/slot1.ts · src/backup.ts</text>
     <path class="wire both" d="M182 165v34"/>
   </g>
   <g transform="translate(442 244)">
@@ -100,9 +100,9 @@
     <rect width="364" height="160" rx="16" fill="white" stroke="#d7d8e8" stroke-width="2"/>
     <path class="icon" transform="translate(23 22)" d="M1 3h26v20H1z M7 27h14 M6 18l5-6 4 4 3-3 4 5M19 8h1"/>
     <text x="66" y="46" class="heading">Display engines</text>
-    <text x="23" y="82" class="body">Two 2D engines, 3D planned</text>
+    <text x="23" y="82" class="body">Two 2D engines and 3D</text>
     <text x="23" y="108" class="body">656 KiB of banked VRAM</text>
-    <text x="23" y="139" class="code">A and B route to either LCD</text>
+    <text x="23" y="139" class="code">3D feeds BG0 on engine A</text>
     <path class="wire both" d="M182 -39v34"/>
   </g>
   <g transform="translate(442 590)">
@@ -132,11 +132,11 @@
   <path d="M0 792H1248V1092Q1248 1118 1222 1118H26Q0 1118 0 1092Z" fill="#e0f1ee"/>
   <path d="M0 792H1248" stroke="#85bbb6" stroke-width="2" stroke-dasharray="8 7"/>
   <rect x="300" y="776" width="254" height="32" rx="16" fill="#185350"/>
-  <text x="427" y="798" class="label light" text-anchor="middle">BROWSER PREVIEW</text>
+  <text x="427" y="798" class="label light" text-anchor="middle">BROWSER PLAYER</text>
   <g transform="translate(48 832)">
     <path class="wire" d="M182 -76v70"/>
     <rect width="364" height="104" rx="16" fill="#fff" stroke="#b9dcd8" stroke-width="2"/>
-    <text x="182" y="42" class="host" text-anchor="middle">Canvas</text>
+    <text x="182" y="42" class="host" text-anchor="middle">Worker output</text>
     <text x="182" y="75" class="body" text-anchor="middle">Two native-size canvases</text>
   </g>
   <g transform="translate(442 832)">
@@ -149,12 +149,12 @@
     <path class="wire" d="M182 -76v70"/>
     <rect width="364" height="104" rx="16" fill="#fff" stroke="#b9dcd8" stroke-width="2"/>
     <text x="182" y="42" class="host" text-anchor="middle">Web Audio</text>
-    <text x="182" y="75" class="body" text-anchor="middle">Stereo test and mic meter</text>
+    <text x="182" y="75" class="body" text-anchor="middle">Stereo and optional mic</text>
   </g>
   <rect x="48" y="961" width="1152" height="109" rx="16" fill="#185350"/>
   <text x="76" y="1007" class="heading light">Browser storage</text>
-  <text x="76" y="1040" class="body" style="fill:#bdebe2">Settings only</text>
+  <text x="76" y="1040" class="body" style="fill:#bdebe2">Per-card progress</text>
   <path d="M362 982v68" stroke="#71afab" stroke-width="2"/>
-  <text x="396" y="1006" font-size="20" class="light">The preview remembers preferences and controller bindings.</text>
-  <text x="396" y="1039" class="body" style="fill:#bdebe2">Planned support includes .sav transfers, nine slots and a quick save.</text>
+  <text x="396" y="1006" font-size="20" class="light">IndexedDB keeps the cartridge save and nine state slots per game.</text>
+  <text x="396" y="1039" class="body" style="fill:#bdebe2">Transfer raw .sav files or use a quick state until eject or reload.</text>
 </svg>

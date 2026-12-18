@@ -1,4 +1,4 @@
-import { service } from "./services.js";
+import { resumeWait, service } from "./services.js";
 import { busy, hex, type Bus } from "./bus.js";
 import { ArmState, I, T, C, N, Z, V, Q, irq, fiq, supervisor, undef, abort, multiplyCycles, ror } from "./armState.js";
 import { ProtectionFault } from "./cp15.js";
@@ -41,6 +41,7 @@ export class Arm extends ArmState {
     private internalCycle(n = 1) { this.cycles += n; }
 
     private exception(mode: number, vector: number, link: number) {
+        this.bus.synchronize();
         this.enterException(mode, link);
         if (mode === fiq) this.status = (this.status | 0x40) >>> 0;
         const target = (this.id === 9 ? this.bus.cp15.vectors : 0) + vector;
@@ -50,7 +51,11 @@ export class Arm extends ArmState {
 
     // A stalled data access keeps the fetched instruction. IRQs are sampled only
     // at instruction boundaries, including when resuming from HALT.
-    step() {
+    #issuedAt = 0;
+    get issuedAt() { return this.#issuedAt; }
+
+    step(stop = 0) {
+        this.#issuedAt = this.tick;
         let target: number | undefined, fetched = this.pending;
         const size = this.thumb ? 2 : 4;
         this.cycles = 1;
@@ -63,7 +68,13 @@ export class Arm extends ArmState {
                 if (!fetched) this.opcode = this.bus.fetch(this, this.thumb ? 16 : 32, this.mode === irq);
                 fetched = true;
                 this.registers[15] = this.pc + 2 * size;
-                target = this.thumb ? this.executeThumb(this.opcode) : this.executeArm(this.opcode);
+                if (size === 2) target = this.executeThumb(this.opcode);
+                else {
+                    target = this.executeArm(this.opcode);
+                    if (stop && this.id === 9 && this.pc < 0x02000000 && !this.pending && target === undefined) {
+                        target = this.continueArm(stop);
+                    }
+                }
             }
         } catch (error) {
             if (error === busy) {
@@ -86,6 +97,51 @@ export class Arm extends ArmState {
         this.tick += this.cycles * (this.id === 9 ? 1 : 2);
     }
 
+    // A straight run in ITCM needs no further fetch grants. Keep the
+    // original decoder and read live words, including self-modifying code.
+    // Stop at the first branch, external grant, I/O or scheduled edge.
+    private continueArm(stop: number) {
+        const bus = this.bus, pc = this.pc;
+        const user = this.userMode, view = bus.cp15.instructionRam(pc, user);
+        if (!view || (pc & 3) || bus.waiting) return;
+        const end = (pc | 511) - 3, little = !bus.cp15.bigEndian;
+        while (this.pc < end && !bus.reschedule && !bus.grantedRam && this.tick + this.cycles < stop) {
+            this.tick += this.cycles;
+            this.#issuedAt = this.tick;
+            this.cycles = 1;
+            this.pc += 4;
+            const r = this.registers;
+            r[15] = this.pc + 8;
+            const op = this.opcode = view.getUint32(this.pc & (view.byteLength - 1), little);
+            const type = op >>> 20, rd = (op >>> 12) & 15, rn = (op >>> 16) & 15;
+            // Common unconditional integer and table operations. Leave all
+            // flag writes, PC loads, writeback and other shifts to the decoder.
+            if (rd !== 15) {
+                if ((type === 0xe08 || type === 0xe04) && !(op & 0x70)) {
+                    const shift = (op >>> 7) & 31, word = r[op & 15];
+                    this.shiftCarry = shift ? (word >>> (32 - shift)) & 1 : this.carry;
+                    r[rd] = r[rn] + (type === 0xe08 ? word << shift : -(word << shift));
+                    continue;
+                }
+                if ((type === 0xe24 || type === 0xe28) && !(op & 0xf00)) {
+                    this.shiftCarry = this.carry;
+                    r[rd] = r[rn] + (type === 0xe28 ? op & 255 : -(op & 255));
+                    continue;
+                }
+                if (type === 0xe7d && !(op & 0xff0)) {
+                    const address = (r[rn] + r[op & 15]) >>> 0;
+                    this.shiftCarry = this.carry;
+                    r[rd] = bus.cp15.localByte(address, user) ?? bus.read(this, address, 8);
+                    this.cycles++;
+                    continue;
+                }
+            }
+            const target = this.executeArm(op);
+            if (target !== undefined) return target;
+        }
+        return undefined;
+    }
+
     private exchange(target: number) {
         this.status = ((this.status & ~T) | ((target & 1) << 5)) >>> 0;
         return target;
@@ -95,7 +151,11 @@ export class Arm extends ArmState {
         return this.id === 9 && this.bus.cp15.interwork ? this.exchange(target) : target;
     }
 
-    private restore() { this.setStatus(this.spsr); }
+    private restore() {
+        this.bus.synchronize();
+        if (this.mode === irq && this.bus.io[this.id].waitMask && (this.spsr & 31) !== irq) resumeWait(this);
+        this.setStatus(this.spsr);
+    }
 
     private softwareInterrupt() {
         if (this.bus.services) {
@@ -140,6 +200,7 @@ export class Arm extends ArmState {
     }
 
     private coprocessor(op: number) {
+        this.bus.synchronize();
         if (this.id !== 9 || this.userMode || (op & 0xe00f10) !== 0xf10) return this.undefinedInstruction();
         const crn = (op >>> 16) & 15, crm = op & 15, op2 = (op >>> 5) & 7, rd = (op >>> 12) & 15;
         if (op & 0x100000) {
@@ -225,6 +286,7 @@ export class Arm extends ArmState {
         const end = base + (up ? 4 : -4) * (count || 16);
         const returns = load && !!(list & 0x8000);
         const userBank = s && !returns;
+        if (userBank) this.bus.synchronize();
         let address = resume?.address ?? ((up ? base : end) + (pre === up ? 4 : 0));
         let sequential = !!resume, i = resume?.index ?? 0;
         try {
@@ -366,6 +428,7 @@ export class Arm extends ArmState {
                 }
                 if ((op & 0x0fb0fff0) === 0x0120f000 || (op & 0x0fb0f000) === 0x0320f000) {
                     const value = op & 0x2000000 ? ror(op & 255, (op >>> 7) & 30) : r[op & 15];
+                    this.bus.synchronize();
                     this.writePsr(!!(op & 0x400000), (op >>> 16) & 15, value);
                     return;
                 }

@@ -1,5 +1,7 @@
 import { frameTicks } from "./video.js";
+import { I } from "./armState.js";
 import { Arm } from "./arm.js";
+import type { Dma } from "./devices.js";
 import type { InputSample } from "./peripherals.js";
 import { Bus, busy, hex, type BootOptions, type SystemImages, type Trace } from "./bus.js";
 
@@ -21,7 +23,7 @@ export class Machine {
 
     static directBoot(image: Uint8Array, options: BootOptions = {}) {
         const bus = new Bus(options.trace, options);
-        const machine = new Machine(bus, bus.loadCard(image, true));
+        const machine = new Machine(bus, bus.loadCard(image, true, options.save));
         for (const arm of [machine.arm9, machine.arm7]) {
             const nine = arm.id === 9;
             arm.r[13] = nine ? 0x03003fc0 : 0x0380ffc0;
@@ -46,7 +48,7 @@ export class Machine {
 
     runTo(tick: number) {
         if (!Number.isSafeInteger(tick) || tick < this.tick) throw new RangeError("Invalid input timestamp");
-        while (this.tick < tick) this.schedule(tick);
+        while (this.tick < tick) this.schedule(tick, true);
     }
 
     private now = 0;
@@ -55,7 +57,10 @@ export class Machine {
 
     private ready(cpu: Arm) {
         const port = this.bus.io[cpu.id];
-        if (port.halted && !port.wake && !port.activeDma) return Infinity;
+        if (port.halted) {
+            const wake = port.waitMask && (cpu.cpsr & I) ? port.ie & port.flags & port.waitMask : port.wake;
+            if (!wake && !port.activeDma) return Infinity;
+        }
         return Math.max(this.now, cpu.tick);
     }
 
@@ -68,7 +73,7 @@ export class Machine {
 
     // Device edges precede requests at the same tick. A waiting master wins a
     // retry tie, otherwise ARM9 goes first. DMA replaces only its own CPU slot.
-    private schedule(limit: number) {
+    private schedule(limit: number, batch = false) {
         const bus = this.bus;
         if (bus.peripherals.spi.off) throw new Error("Power management shut down the system");
         if (this.sleeping) {
@@ -84,20 +89,68 @@ export class Machine {
         const cpu = nine < seven || (nine === seven && bus.waiting !== 7) ? this.arm9 : this.arm7;
         const io = bus.io[cpu.id], dma = io.activeDma;
         cpu.tick = this.now;
-        if (io.wake) {
+        if (!dma && io.halted) {
             io.halted = false;
-            io.flags &= ~io.waitMask;
-            io.waitMask = 0;
+            // With IRQs masked there is no handler to acknowledge the request.
+            if (cpu.cpsr & I) {
+                io.flags &= ~io.waitMask;
+                io.waitMask = 0;
+            }
         }
+        if (!batch || bus.tracing) this.issue(cpu, dma);
+        else {
+            const stop = Math.min(limit, bus.deadline);
+            if (dma) {
+                const until = Math.min(stop, cpu.id === 9 ? seven : nine);
+                do {
+                    this.now = cpu.tick;
+                    this.issue(cpu, dma);
+                } while (cpu.tick < until && !bus.reschedule && dma.active);
+            } else if (seven === Infinity || nine === Infinity) this.runSolo(cpu, stop);
+            else this.runPair(cpu, stop);
+        }
+        if (this.sleeping) return;
+        this.advance(Math.min(this.ready(this.arm9), this.ready(this.arm7)), limit);
+    }
+
+    // Until a device edge, I/O or HALT, both CPUs keep their slots.
+    // Preserve issue order, including the retry tie after a contested read.
+    private runPair(cpu: Arm, stop: number) {
+        const bus = this.bus, a = this.arm9, b = this.arm7;
+        const peer = cpu === a ? b : a;
+        if (bus.io[peer.id].halted) {
+            this.issue(cpu);
+            return;
+        }
+        let checkedPeer = false;
+        for (;;) {
+            this.now = cpu.tick;
+            this.issue(cpu);
+            if (bus.reschedule || bus.io[cpu.id].halted) return;
+            const nine = Math.max(this.now, a.tick), seven = Math.max(this.now, b.tick);
+            cpu = nine < seven || (nine === seven && bus.waiting !== 7) ? a : b;
+            if (cpu.tick >= stop) return;
+            if (!checkedPeer && cpu === peer) {
+                // Querying activeDma can start a geometry burst. Do it
+                // only when this processor actually owns the next slot.
+                if (bus.io[cpu.id].activeDma) return;
+                checkedPeer = true;
+            }
+            cpu.tick = Math.max(this.now, cpu.tick);
+        }
+    }
+
+    private issue(cpu: Arm, dma?: Dma, stop = 0) {
+        const bus = this.bus;
         const master = dma ? { id: cpu.id, dma: dma.index, tick: this.now, pc: cpu.pc, opcode: cpu.opcode } : cpu;
         bus.begin(master);
         try {
-            if (!dma) cpu.step();
+            if (!dma) cpu.step(stop);
             else {
                 if (dma.data === undefined) dma.data = bus.read(master, dma.address, dma.width);
                 else {
                     bus.write(master, dma.address, dma.width, dma.data);
-                    if (dma.finishWrite()) io.raise(8 + dma.index);
+                    if (dma.finishWrite()) bus.io[cpu.id].raise(8 + dma.index);
                 }
                 cpu.tick += 2;
             }
@@ -111,9 +164,49 @@ export class Machine {
         } finally {
             cpu.tick = bus.finish(cpu.tick);
         }
-        if (this.sleeping) return;
-        const next = Math.min(this.ready(this.arm9), this.ready(this.arm7), bus.deadline);
-        if (next !== Infinity) this.advance(next, limit);
+    }
+
+    // Scratch space local to runSolo. Its contents are never guest state.
+    readonly #registers = new Uint32Array(16);
+
+    // With the other CPU asleep, only a device edge or an I/O operation
+    // can introduce a new master. Never batch a trace or a debugger step.
+    private runSolo(cpu: Arm, stop: number) {
+        const bus = this.bus, io = bus.io[cpu.id], regs = this.#registers;
+        let anchor = -1, at = 0, status = 0;
+        for (;;) {
+            const pc = cpu.pc;
+            this.issue(cpu, undefined, stop);
+            if (cpu.tick >= stop || bus.reschedule || io.halted) {
+                this.now = cpu.issuedAt;
+                return;
+            }
+
+            // Compare at the same instruction boundary after a back edge.
+            // A visible store, cache fill, contested bus, exception or
+            // bank change invalidates the observation. Stable status reads
+            // remain valid only until the nearest scheduled event.
+            if (!bus.repeatable) anchor = -1;
+            else if (cpu.pc === anchor) {
+                let i = 0;
+                if (bus.stackRestored && cpu.cpsr === status) {
+                    while (i < 16 && regs[i] === cpu.registers[i]) i++;
+                }
+                if (i === 16) {
+                    const period = cpu.tick - at;
+                    cpu.tick += Math.floor((stop - cpu.tick) / period) * period;
+                    if (cpu.tick === stop) return;
+                }
+                anchor = -1;
+            } else if (anchor < 0 && cpu.pc <= pc) {
+                anchor = cpu.pc;
+                at = cpu.tick;
+                status = cpu.cpsr;
+                regs.set(cpu.registers);
+                bus.startLoop();
+            }
+            this.now = cpu.tick;
+        }
     }
 
     step() { this.schedule(Infinity); }

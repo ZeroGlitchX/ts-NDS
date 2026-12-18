@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
+import { relayCard } from "./relay.mjs";
+import { liveBuffers } from "../dist/audio.js";
 import { sampleRate } from "../dist/sound.js";
 
 export async function verifyAudio(browser, file, rate) {
@@ -120,8 +122,48 @@ export async function verifyAudio(browser, file, rate) {
     await page.reload();
     assert.equal(await page.evaluate(() => probe.requests), 0);
     assert.equal(await mic.getAttribute("aria-pressed"), "false");
+    // The guest drives the actual output queue. The first launch note pans
+    // left, and a hit on the first star moves the next one to the right.
+    await page.setInputFiles("#rom-file", {
+        name: "relay.nds", mimeType: "application/octet-stream", buffer: Buffer.from(relayCard())
+    });
+    await page.waitForSelector('[data-state="Running"]');
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => probe.blocks.some(([, , l, r]) => l > 4 * r));
+    const glass = await page.locator("#bottom").boundingBox();
+    await page.mouse.click(glass.x + glass.width * 158 / 256, glass.y + glass.height / 2);
+    await page.waitForFunction(() => probe.blocks.some(([, , l, r]) => r > 4 * l));
+    await page.click("#pause-btn");
+    await idle();
+    const paused = await page.evaluate(() => probe.blocks.length);
+    await page.waitForTimeout(80);
+    assert.equal(await page.evaluate(() => probe.blocks.length), paused);
+    await page.click("#pause-btn");
+    await page.waitForFunction(n => probe.blocks.length > n, paused);
+    await page.evaluate(() => { probe.mode = "allow"; });
+    await mic.click();
+    await page.waitForFunction(() => document.getElementById("mic-level").value > 0);
+    await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await idle();
+    assert.equal(await page.evaluate(() => probe.track.readyState), "ended");
+    assert.equal(await page.getAttribute("#rom-info", "data-state"), "Paused");
+    const hidden = await page.getAttribute("#rom-info", "data-tick");
+    await page.waitForTimeout(100);
+    assert.equal(await page.getAttribute("#rom-info", "data-tick"), hidden);
+    await page.evaluate(() => {
+        delete document.hidden;
+        document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForFunction(() => probe.active.size > 0);
+    await page.click("#eject");
+    await idle();
+    assert.equal(await mic.getAttribute("aria-pressed"), "false");
+    assert.ok(await page.evaluate(() => probe.peak) <= liveBuffers);
     assert.deepEqual(errors, []);
     console.log(file, rate, "Hz ·", stats.blocks.length, "blocks · peak", stats.peak,
-        "queued · 0 stale on suspend, device change and hide · simulated mic passed");
+        "queued · guest panning, pause, device change, hide, eject and simulated mic passed");
     await page.close();
 }

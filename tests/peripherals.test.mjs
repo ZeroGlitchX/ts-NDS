@@ -83,7 +83,7 @@ test("power registers, firmware chip select and unsupported flash operations sta
     assert.equal(packet(bus, 0, [0x81, 0])[1], 0);
     assert.deepEqual(packet(bus, 1, [0x9f, 0, 0, 0]), [0, 0x20, 0x40, 0x12]);
     assert.deepEqual(packet(bus, 1, [3, 0, 0, 0x20, 0, 0]).slice(-2), [0xc0, 0x7f]);
-    assert.throws(() => packet(bus, 1, [2]), /Unsupported firmware SPI command/);
+    assert.throws(() => packet(bus, 1, [0xfe]), /Unsupported firmware SPI command/);
     bus.write(seven, 0x04000304, 16, 3);
     assert.equal(bus.read(seven, 0x04000304, 16), 3);
     assert.equal(bus.read(nine, 0x04000304, 16), 0x203);
@@ -192,4 +192,42 @@ test("microphone ADC samples only AUX, latches at the SPI edge and follows ampli
     adc(0x90);
     assert.equal(ticks.length, 4);
     assert.deepEqual(packet(new Bus(), 2, [0xe4, 0, 0]), [0, 64, 0]);
+});
+
+test("ARM7 wireless startup latches are gated by power and cannot dispatch packets", () => {
+    const bus = new Bus();
+    const tx = 0x048080ae;
+    bus.write(seven, tx, 16, 15);
+    bus.write(seven, 0x04000304, 16, 3);
+    assert.equal(bus.read(seven, tx + 2, 16), 16);
+    bus.write(seven, 0x04000204, 32, 0xffff0037);
+    assert.equal(bus.read(seven, 0x04000204, 32), 0x3f0037);
+    bus.write(seven, tx, 16, 0xfffd);
+    bus.write(seven, tx - 2, 16, 4);
+    assert.equal(bus.read(seven, tx + 2, 16), 25);
+    assert.equal(bus.io[7].flags, 0);
+    assert.throws(() => bus.write(seven, 0x04808004, 16, 1), /Unsupported Wi-Fi/);
+    bus.write(seven, 0x04000304, 16, 1);
+    assert.equal(bus.read(seven, 0x04000206, 16), 0);
+    assert.equal(bus.read(seven, tx + 2, 16), 0);
+});
+
+test("direct boot protects ARM7 BIOS data while keeping unmapped fetches diagnostic", () => {
+    const { arm7, bus } = Machine.directBoot(fixture());
+    assert.equal(bus.read(arm7, 0x04000308, 16), 0x1204);
+    bus.write(arm7, 0x04000308, 16, 0);
+    assert.equal(bus.read(arm7, 0x04000308, 16), 0x1204);
+    assert.equal(bus.read(arm7, 2, 16), 0xffff);
+    assert.equal(bus.read(arm7, 0x3ffc, 32), 0xffffffff);
+    assert.throws(() => bus.fetch({ ...arm7, id: 7, pc: 0 }), /unmapped/);
+});
+
+test("ARM9 register clears skip only the gaps between mapped LCD controls", () => {
+    const bus = new Bus();
+    for (const offset of [0x58, 0x5c, 0x1004, 0x1058, 0x1068]) {
+        bus.write(nine, 0x04000000 + offset, 32, 0);
+        assert.throws(() => bus.read(nine, 0x04000000 + offset, 32), /Unmapped/);
+    }
+    assert.equal(bus.read(nine, 0x04004000, 8), 0);
+    assert.throws(() => bus.write(nine, 0x04004000, 8, 1), /Unmapped/);
 });

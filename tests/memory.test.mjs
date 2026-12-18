@@ -177,3 +177,60 @@ test("stalled LDM resumes across cache lines even after loading its own base reg
         ["fetch", main], ["read", base], ["stall", base + 4], ["read", base + 4]
     ]);
 });
+
+test("cacheable empty Slot-2 header probes obey the bus grant at line fill", () => {
+    const { bus, arm9 } = machine(loop);
+    const cp = bus.cp15;
+    cp.write(6, 0, 0, 0x08000000 | 49);
+    cp.write(5, 0, 0, 3);
+    cp.write(2, 0, 0, 1);
+    cp.write(1, 0, 0, 5);
+    assert.equal(bus.read(arm9, 0x080000b2, 8), 0x59);
+    bus.write({ id: 9, dma: 0 }, 0x04000204, 16, 128);
+    assert.equal(bus.read(arm9, 0x080000a0, 32), 0x00510050);
+    cp.write(7, 6, 0, 0);
+    assert.equal(bus.read(arm9, 0x080000b2, 8), 0);
+});
+
+test("fetch mapping respects privilege, I-cache maintenance and a changed TCM mapping", () => {
+    const { bus, arm9 } = machine(loop);
+    const cp = caches(bus);
+    cp.write(5, 0, 1, 1);
+    assert.equal(bus.fetch(arm9), loop);
+    arm9.cpsr = 0x10;
+    assert.throws(() => bus.fetch(arm9), /protection/);
+    arm9.cpsr = 0x1f;
+    bus.write({ id: 9, tick: 0, dma: 0 }, main, 32, 0xabc);
+    assert.equal(bus.fetch(arm9), loop);
+    cp.write(7, 5, 1, main);
+    assert.equal(bus.fetch(arm9), 0xabc);
+    cp.write(9, 1, 1, 0x22);
+    cp.write(1, 0, 0, 0x40000);
+    assert.equal(bus.fetch(arm9), 0);
+    bus.write(arm9, main, 32, 123);
+    assert.equal(bus.fetch(arm9), 123);
+});
+
+test("cached TCM reads respect permission changes, privilege and relocation", () => {
+    const {bus, arm9} = Machine.directBoot(fixture());
+    const cp = bus.cp15;
+    cp.write(6, 0, 0, 0x3f);
+    cp.write(5, 0, 0, 1);
+    cp.write(5, 0, 1, 1);
+    cp.write(1, 0, 0, 0x52079);
+    bus.write(arm9, shared, 8, 0x55);
+    assert.equal(bus.read(arm9, shared, 8), 0x55);
+    assert.equal(cp.localByte(shared, false), 0x55);
+    assert.equal(cp.localByte(shared, true), undefined);
+    assert.throws(() => bus.read(arm9, shared, 8, false, true), /protection/);
+    cp.fetch(0x1fc, false);
+    assert.ok(cp.instructionRam(0x100, false));
+    assert.equal(cp.instructionRam(0x200, false), undefined);
+    assert.equal(cp.instructionRam(0x100, true), undefined);
+    cp.write(9, 1, 0, 0x027e000a);
+    assert.equal(cp.localByte(shared, false), undefined);
+    assert.equal(bus.read(arm9, 0x027e0000, 8), 0x55);
+    cp.write(5, 0, 0, 0);
+    assert.equal(cp.localByte(0x027e0000, false), undefined);
+    assert.throws(() => bus.read(arm9, 0x027e0000, 8), /protection/);
+});

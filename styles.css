@@ -137,7 +137,7 @@ h1 em { color: var(--accent); font-style: normal; }
 #eject { width: 32px; height: 32px; }
 #eject svg { width: 16px; }
 #error { margin: 14px 0 0; font-size: 14px; }
-#error { color: var(--accent); }
+#error { color: var(--accent); overflow-wrap: anywhere; }
 
 .transport { display: grid; grid-template-columns: 1.36fr 1fr 1fr; gap: 10px; }
 .transport button {
@@ -446,7 +446,7 @@ dialog p { font-size: 14px; line-height: 1.4; margin: 14px 0; }
 #bindings button { white-space: normal; }
 #pad-heading, #help-title { display: block; }
 #metadata { text-wrap: balance; }
-[data-state="selected"] #info-status::before { background: #168e5a; }
+[data-state="Running"] #info-status::before { background: #168e5a; }
 
 @media (max-width: 350px) {
     .row { gap: 5px; }
@@ -460,4 +460,13 @@ dialog p { font-size: 14px; line-height: 1.4; margin: 14px 0; }
 @media (max-width: 380px) {
     #coords { font-size: 11px; }
     #clear { padding-inline: 6px; }
+}
+.cartridge h2 { margin-right: auto; }
+.cartridge button { width: auto; white-space: nowrap; }
+#save-warning, #save-notice { margin: 0; font-size: 13px; line-height: 1.35; }
+#save-warning { color: var(--accent); }
+#save-notice { color: var(--muted); }
+@media (max-width: 380px) {
+    .cartridge h2 svg { display: none; }
+    .cartridge button { font-size: 12px; }
 }

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { copyFile, link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { build, transform } from "esbuild";
 
@@ -35,3 +36,4 @@ try {
     await copyFile(standalone, index);
 }
 console.log(`Built ${standalone} (${Buffer.byteLength(page)} bytes)`);
+console.log("SHA-256", createHash("sha256").update(page).digest("hex"));

@@ -20,7 +20,10 @@ test("ARM7 can program individual byte lanes and ARM9 has no sound register wind
     assert.equal(read(base + 4), 0);
     write(cap + 8, -1);
     assert.equal(read(cap + 8), 0x07fffffc);
-    assert.throws(() => m.bus.read(m.arm9, control, 16), /Unmapped ARM9/);
+    // The same address is a write-only geometry command port on ARM9.
+    assert.equal(m.bus.read(m.arm9, control, 16), 0);
+    m.bus.write(m.arm9, control, 32, 1);
+    assert.equal(read(control), 0xbf7f);
 });
 
 test("PCM8 plays signed bytes after three dummy periods and clears busy at the last sample", () => {

@@ -53,6 +53,7 @@ class Ram {
 export const busy = Symbol("main RAM busy");
 
 export interface BootOptions {
+    save?: Uint8Array;
     firmware?: Uint8Array;
     rtcSeconds?: number;
     audio?: StereoSink;
@@ -78,7 +79,15 @@ export class Bus {
     private bios7Limit = 0;
     services = false;
     readonly math = new MathUnit();
+    private readonly emptyLine = new DataView(new ArrayBuffer(32));
     readonly cp15 = new Cp15(address => {
+        this.#changed = true; // cache line fill or writeback
+        // Slot-2 header probes may be cacheable. Supply one aligned line,
+        // keeping the same empty-socket values as an uncached read.
+        if (address >= 0x08000000 && address < 0x0b000000) {
+            for (let i = 0; i < 32; i += 4) this.emptyLine.setUint32(i, this.slot.emptySlot(9, address + i, 32), true);
+            return this.emptyLine;
+        }
         if (address >= 0xffff0000 && address < 0xffff1000) {
             const rom = this.bios?.[9] ?? this.headerBlock;
             if (rom) return rom;
@@ -93,6 +102,7 @@ export class Bus {
     private master?: Origin;
     private granted = false;
     private release = 0;
+    private geometryRetry = 0;
     waiting?: CpuId;
 
     private readonly main = new Ram(0x02000000, 4 * 1024 * 1024);
@@ -113,7 +123,7 @@ export class Bus {
                       7: new DataView(new Uint8Array(system.bios7).buffer) };
         this.cp15.write(1, 0, 0, 0x2078);
         this.wram = 0;
-        this.slot.insert(image);
+        this.slot.insert(image, system.save);
         return { arm9: 0xffff0000, arm7: 0 };
     }
 
@@ -123,7 +133,7 @@ export class Bus {
         throw new Error(`ARM${cpu} unmapped RAM range at ${hex(address)} (${length} bytes)`);
     }
 
-    loadCard(image: Uint8Array, services = false) {
+    loadCard(image: Uint8Array, services = false, save?: Uint8Array) {
         const { arm9, arm7 } = inspectCard(image, image.byteLength);
         const validate = (cpu: CpuId, program: typeof arm9) => {
             const { address, entry, size, offset } = program;
@@ -146,9 +156,10 @@ export class Bus {
         if (services && [arm9, arm7].some(p => p.address < 0x02400000 && p.address + p.size > 0x023ff800)) {
             throw new Error("Program overlaps direct-boot parameters");
         }
-        this.slot.insert(image);
+        this.slot.insert(image, save);
         if (services) {
             this.services = true;
+            this.bios7Limit = 0x1204;
             // Startup checks compare the 156-byte header block against the
             // corresponding read-only BIOS range. Source it from this card.
             const block = new Uint8Array(4096);
@@ -181,7 +192,7 @@ export class Bus {
         this.trace?.({
             tick: cpu.tick + this.peripherals.slept, cpu: cpu.id, pc: cpu.pc, opcode: kind === "fetch" ? value : cpu.opcode,
             kind, address, width, value, from9: this.ipc.depth(9), from7: this.ipc.depth(7),
-            dma: cpu.dma, until: kind === "stall" ? this.release + this.peripherals.slept : undefined
+            dma: cpu.dma, until: kind === "stall" ? this.retryAt + this.peripherals.slept : undefined
         });
     }
 
@@ -192,12 +203,13 @@ export class Bus {
     get deadline() {
         const ports = this.peripherals;
         return Math.min(this.video.deadline, this.math.deadline, this.io[9].deadline, this.io[7].deadline,
-            this.slot.deadline, this.sound.deadline, ports.spi.deadline, ports.rtc.deadline - ports.slept);
+            this.slot.deadline, this.sound.deadline, ports.spi.deadline, ports.spi.firmware.flash.deadline, ports.rtc.deadline - ports.slept);
     }
 
     advance(tick: number) {
         const ports = this.peripherals;
         if (tick >= ports.rtc.deadline - ports.slept) ports.rtc.advance(tick + ports.slept);
+        if (tick >= ports.spi.firmware.flash.deadline) ports.spi.firmware.flash.advance(tick);
         if (tick >= ports.spi.deadline) ports.spi.advance(tick);
         if (tick >= this.sound.deadline) this.sound.advance(tick, ports.speakers);
         if (tick >= this.slot.deadline) this.slot.advance(tick);
@@ -207,8 +219,27 @@ export class Bus {
         if (tick >= this.io[7].deadline) this.io[7].advance(tick);
     }
 
+    // Transient scheduling hints. Neither survives an instruction boundary
+    // or belongs to the guest state stored in a snapshot.
+    #sync = false;
+    #changed = false;
+    // A polling loop may reuse one private stack word for two different
+    // pushes. Track its original contents until the loop returns. A second
+    // outstanding change or any non-private store cancels the observation.
+    #stackOffset = -1;
+    #original = 0;
+    startLoop() { this.#stackOffset = -1; }
+    get stackRestored() { return this.#stackOffset < 0; }
+    get tracing() { return !!this.trace; }
+    get grantedRam() { return this.granted; }
+    get reschedule() { return this.#sync; }
+    get repeatable() { return !this.#changed && !this.granted && !this.waiting; }
+    synchronize() { this.#sync = true; }
+
     begin(master: Origin) {
+        this.#sync = this.#changed = false;
         this.master = master;
+        this.geometryRetry = 0;
         this.granted = false;
         if (this.waiting === master.id) this.waiting = undefined;
     }
@@ -218,7 +249,7 @@ export class Bus {
         return this.granted ? Math.max(at, this.release) : at;
     }
 
-    get retryAt() { return this.release; }
+    get retryAt() { return this.geometryRetry || this.release; }
 
     private physical(id: CpuId, address: number) {
         if (address >>> 24 === 2) return this.main.view;
@@ -272,17 +303,37 @@ export class Bus {
     private mmio(cpu: Origin, address: number, width: Width, value?: number) {
         const offset = address - 0x04000000;
         const reg = offset & ~3, id = cpu.id;
+        // These reads have no side effects and are constant until an edge,
+        // a new input sample, or a write from another bus master.
+        if (value !== undefined || !(reg === 4 || reg === 0x130 || reg === 0x180 ||
+            reg === 0x1a0 || reg === 0x1a4 || (reg === 0x1c0 && id === 7))) this.synchronize();
         let word: number;
-        if ((reg === 0x4008 || (id === 7 && reg === 0x4700)) && value === undefined) {
-            // Enhanced cards probe SCFG_EXT and SNDEXCNT before selecting their original DS path.
+        if (id === 7 && offset >= 0x800000 && offset <= 0x80ffff) {
+            return this.peripherals.wireless(offset, width, value);
+        }
+        // CPU and DMA register clears can span the gaps after BLDY.
+        if (id === 9 && value !== undefined && (reg === 0x58 || reg === 0x5c ||
+            reg === 0x1004 || (reg >= 0x1058 && reg < 0x106c))) return 0;
+        if ((reg === 0x4000 || reg === 0x4008 || (id === 7 && reg === 0x4700)) && value === undefined) {
+            // Enhanced cards probe SCFG_ROM, SCFG_EXT and SNDEXCNT before selecting their original DS path.
             word = 0;
         } else if (reg === 0x130 || reg === 0x300 ||
             (id === 7 && (reg === 0x134 || reg === 0x138 || reg === 0x1c0 || reg === 0x304))) {
             word = this.peripherals.access(id, offset, width, cpu.tick, value);
+        } else if (id === 9 && (reg === 0x60 || (reg >= 0x320 && reg < 0x3c0) ||
+            (reg >= 0x400 && reg <= 0x6a0))) {
+            const result = this.video.gx.access(offset, width, cpu.tick, value);
+            if (result === undefined) {
+                this.geometryRetry = this.video.deadline;
+                this.record(cpu, "stall", address, width, value!);
+                throw busy;
+            }
+            word = result;
         } else if (id === 7 && reg >= 0x400 && reg <= 0x51c) {
             word = this.sound.access(offset, width, cpu.tick, value);
         } else if (reg === 0x204 || (reg >= 0x1a0 && reg <= 0x1ac) || reg === 0x100010) {
             word = this.slot.access(id, offset, width, cpu.tick, value);
+            if (id === 7 && reg === 0x204) word |= this.peripherals.waitControl(offset, width, value);
         } else if (id === 7 && reg === 0x308) {
             if (value !== undefined && !this.bios7Limit) this.bios7Limit = merge(0, offset, width, value) & 0x3ffe;
             word = this.bios7Limit;
@@ -324,7 +375,23 @@ export class Bus {
                 return word;
             }
         }
-        return this.read(cpu, cpu.pc, width, true);
+        // Common code windows. Keep the normal bus grant on a cache miss
+        // and use the general path for BIOS, vectors and unusual mappings.
+        const pc = cpu.pc;
+        if (!this.trace && width !== 8 && !(pc & (width / 8 - 1)) && cpu.dma === undefined) {
+            if (cpu.id === 9 && pc < 0x03000000) {
+                const view = this.cp15.fetch(pc, !!cpu.userMode) ?? this.external(9, pc, width);
+                const offset = pc & (view.byteLength - 1);
+                return width === 32 ? view.getUint32(offset, !this.cp15.bigEndian)
+                    : view.getUint16(offset, !this.cp15.bigEndian);
+            }
+            if (cpu.id === 7 && pc >>> 24 === 3) {
+                const view = this.physical(7, pc);
+                const offset = pc & (view.byteLength - 1);
+                return width === 32 ? view.getUint32(offset, true) : view.getUint16(offset, true);
+            }
+        }
+        return this.read(cpu, pc, width, true);
     }
 
     read(cpu: Origin, address: number, width: Width, fetch = false, user = false) {
@@ -335,6 +402,11 @@ export class Bus {
             throw new Error("ARM9 unmapped direct-boot BIOS at " + hex(address));
         }
         const local = nine ? this.cp15.map(address, fetch, false, user || !!cpu.userMode) : undefined;
+        if (local && !this.trace) {
+            const offset = address & (local.byteLength - 1);
+            return width === 8 ? local.getUint8(offset) : width === 32 ?
+                local.getUint32(offset, !this.cp15.bigEndian) : local.getUint16(offset, !this.cp15.bigEndian);
+        }
         let value: number;
         // The ARM9 DMA bus cannot see the CPU's ITCM mirrors. Model an
         // undriven read as zero and discard writes, including dummy transfers.
@@ -344,6 +416,9 @@ export class Bus {
             const at = address - 0xffff0000;
             value = width === 32 ? this.headerBlock.getUint32(at, true) :
                 width === 16 ? this.headerBlock.getUint16(at, true) : this.headerBlock.getUint8(at);
+        } else if (this.services && cpu.id === 7 && !fetch && address < 0x4000 &&
+            (cpu.pc >= 0x4000 || cpu.dma !== undefined)) {
+            value = 0xffffffff >>> (32 - width);
         } else if (!local && this.bios && (nine ? address >= 0xffff0000 && address < 0xffff1000 :
             cpu.id === 7 && address < 0x4000)) {
             const bios = this.bios[cpu.id], at = address & (bios.byteLength - 1);
@@ -371,6 +446,20 @@ export class Bus {
             return;
         }
         const local = nine ? this.cp15.map(address, false, true, user || !!cpu.userMode) : undefined;
+        if (width !== 32 || !local || !this.cp15.isDataTcm(local)) this.#changed = true;
+        else {
+            const offset = address & (local.byteLength - 1);
+            if (this.#stackOffset === offset) {
+                if (value === this.#original) this.#stackOffset = -1;
+            } else {
+                const old = local.getUint32(offset, !this.cp15.bigEndian);
+                if (old !== value) {
+                    if (this.#stackOffset >= 0) this.#changed = true;
+                    this.#stackOffset = offset;
+                    this.#original = old;
+                }
+            }
+        }
         if (!local && ((address >= 0x08000000 && address < 0x0b000000) ||
             (cpu.id === 9 && cpu.dma !== undefined && address < 0x02000000))) {
             this.record(cpu, "write", address, width, value);

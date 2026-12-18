@@ -2,11 +2,51 @@ import { Sound, sampleRate, sampleTicks, type StereoSink } from "./sound.js";
 
 const frames = 512;
 export const maxBuffers = 4;
+// Shortened blocks can overlap in the queue during recovery.
+export const liveBuffers = 8;
+
+// Adjust a block where both channels match. Overlap-add keeps the
+// playback rate and the first and last samples intact. Nothing here
+// feeds back into guest timing, recordings or the native mixer.
+function retime(left: Float32Array, right: Float32Array, extra: number) {
+    const fade = 96, repeats = extra < 0 ? -1 : Math.ceil(extra / 320);
+    const target = Math.round(extra / repeats);
+    let lag = target, best = Infinity;
+    for (let n = Math.max(fade, target - 56); n <= Math.min(frames - fade, target + 56); n++) {
+        const at = (frames - n - fade) >> 1;
+        let score = 0;
+        for (let i = at; i < at + fade; i += 2) {
+            const l = left[i] - left[i + n], r = right[i] - right[i + n];
+            score += l * l + r * r;
+        }
+        // Prefer the requested duration when several offsets sound alike.
+        score += (n - target) ** 2 * 0.000001;
+        if (score < best) { best = score; lag = n; }
+    }
+    const at = (frames - lag - fade) >> 1;
+    function stretch(input: Float32Array) {
+        const out = new Float32Array(frames + repeats * lag);
+        const from = extra < 0 ? at : at + lag, next = extra < 0 ? at + lag : at;
+        out.set(input.subarray(0, from));
+        let to = from;
+        for (let k = 0; k < Math.abs(repeats); k++) {
+            for (let i = 0; i < fade; i++) {
+                const weight = i / fade;
+                out[to + i] = input[from + i] * (1 - weight) + input[next + i] * weight;
+            }
+            if (k + 1 === Math.abs(repeats)) out.set(input.subarray(next + fade), to + fade);
+            else out.set(input.subarray(next + fade, from), to + fade);
+            to += lag;
+        }
+        return out;
+    }
+    return [stretch(left), stretch(right)];
+}
 
 // One clock for the guest. Let Web Audio resample from the native rate.
 // Stop AND disconnect outstanding nodes, including ones scheduled in the future.
 export class StereoQueue {
-    private readonly pending = new Set<AudioBufferSourceNode>();
+    private readonly pending = new Map<AudioBufferSourceNode, number>();
     private readonly left = new Float32Array(frames);
     private readonly right = new Float32Array(frames);
     private count = 0;
@@ -20,7 +60,7 @@ export class StereoQueue {
     pause() {
         this.paused = true;
         this.count = this.cursor = 0;
-        for (const source of this.pending) {
+        for (const source of this.pending.keys()) {
             source.onended = null;
             source.stop();
             source.disconnect();
@@ -30,7 +70,13 @@ export class StereoQueue {
 
     resume() { this.paused = false; }
 
-    readonly sample: StereoSink = (left, right) => {
+    submit(audio: Int16Array) {
+        for (let i = 0; i < audio.length; i += 2) this.push(audio[i], audio[i + 1], true);
+    }
+
+    readonly sample: StereoSink = (left, right) => this.push(left, right, false);
+
+    private push(left: number, right: number, live: boolean) {
         if (this.paused) return;
         if (this.context.state !== "running") {
             this.pause();
@@ -40,15 +86,34 @@ export class StereoQueue {
         this.right[this.count++] = right / 512;
         if (this.count !== frames) return;
 
+        // onended runs on the main thread and may arrive after the sound
+        // finished. Reap those nodes before deciding the queue overflowed.
+        const limit = live ? liveBuffers : maxBuffers;
+        if (this.queued >= limit) {
+            for (const [source, end] of this.pending) {
+                if (end > this.context.currentTime) break;
+                source.onended = null;
+                source.disconnect();
+                this.pending.delete(source);
+            }
+        }
         // If the host falls behind, retain only the newest complete block.
-        if (this.queued === maxBuffers) {
+        if (this.queued >= limit) {
             this.pause();
             this.resume();
         }
         this.count = 0;
-        const buffer = this.context.createBuffer(2, frames, sampleRate);
-        buffer.copyToChannel(this.left, 0);
-        buffer.copyToChannel(this.right, 1);
+        const now = this.context.currentTime, reserve = live ? 0.034 : frames / sampleRate + 0.008;
+        if (this.cursor <= now) this.cursor = now + (live && this.cursor ? 0.004 : reserve);
+        const lead = this.cursor - now;
+        // Recover from a late response, then gradually give back any
+        // excess lead when fast frames follow. Keep ordinary blocks intact.
+        const seconds = lead < 0.022 ? 0.040 - lead : lead > 0.060 ? -0.006 : 0;
+        const [l, r] = live && seconds ? retime(this.left, this.right, Math.round(seconds * sampleRate))
+            : [this.left, this.right];
+        const buffer = this.context.createBuffer(2, l.length, sampleRate);
+        buffer.copyToChannel(l, 0);
+        buffer.copyToChannel(r, 1);
         const source = this.context.createBufferSource();
         source.buffer = buffer;
         source.connect(this.output);
@@ -56,12 +121,10 @@ export class StereoQueue {
             source.disconnect();
             this.pending.delete(source);
         };
-        const now = this.context.currentTime;
-        if (this.cursor <= now) this.cursor = now + 0.006;
         source.start(this.cursor);
         this.cursor += buffer.duration;
-        this.pending.add(source);
-    };
+        this.pending.set(source, this.cursor);
+    }
 }
 
 // A three-note PCM16 test for the preview. Each call clocks one native block.

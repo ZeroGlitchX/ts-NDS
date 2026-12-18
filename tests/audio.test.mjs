@@ -65,3 +65,54 @@ test("an overrun retains only the newest block and an interrupted device drops t
     send(512, 10);
     assert.equal(queue.queued, 0);
 });
+
+test("delayed onended notifications cannot flush audio that is still scheduled", () => {
+    const { context, blocks, queue, send } = output();
+    queue.resume();
+    send(512 * maxBuffers, 12);
+    context.currentTime = blocks[0].time + blocks[0].buffer.duration;
+    send(512, 13);
+    assert.equal(queue.queued, maxBuffers);
+    assert.ok(blocks.every(b => !b.stopped));
+    assert.equal(blocks.at(-1).time, blocks.at(-2).time + blocks.at(-2).buffer.duration);
+});
+
+test("live playback bridges a slow frame, keeps channel phase and drops the extension on pause", () => {
+    const { context, blocks, queue } = output();
+    const input = new Int16Array(1024);
+    for (let n = 0; n < 512; n++) {
+        input[n * 2] = Math.round(220 * Math.sin(2 * Math.PI * n / 64));
+        input[n * 2 + 1] = -input[n * 2];
+    }
+    const original = input.slice();
+    queue.resume();
+    queue.submit(input);
+    assert.equal(blocks[0].buffer.data[0].length, 512);
+    context.currentTime += 0.036;
+    queue.submit(input);
+    const [l, r] = blocks[1].buffer.data;
+    assert.equal(blocks[1].time, blocks[0].time + blocks[0].buffer.duration);
+    assert.ok(l.length > 512 && l.length <= 2048);
+    assert.equal(l.length, r.length);
+    for (let i = 0; i < l.length; i++) {
+        assert.ok(Math.abs(l[i] + r[i]) < 1e-6);
+        assert.ok(Math.abs(l[i] - original[(i % 64) * 2] / 512) < 1e-6);
+    }
+    // An immediate catch-up frame uses a shorter overlap instead of
+    // cancelling the older audio or leaving the extra latency in place.
+    queue.submit(input);
+    queue.submit(input);
+    const short = blocks[3].buffer.data[0];
+    assert.ok(short.length < 512);
+    assert.equal(blocks[3].time, blocks[2].time + blocks[2].buffer.duration);
+    assert.ok(blocks.every(b => !b.stopped));
+    for (let i = 0; i < short.length; i++) {
+        assert.ok(Math.abs(short[i] - original[(i % 64) * 2] / 512) < 1e-6);
+    }
+    assert.deepEqual(input, original);
+    queue.pause();
+    queue.resume();
+    queue.submit(input);
+    assert.equal(blocks[4].buffer.data[0].length, 512);
+    assert.ok(blocks[1].stopped && blocks[1].disconnected);
+});

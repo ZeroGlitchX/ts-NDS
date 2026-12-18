@@ -19,6 +19,8 @@ export class Peripherals {
     private readonly keyMatch = { 9: false, 7: false };
     private rcnt = 0;
     private power = 1;
+    private wifiWait = 0;
+    private txRequest = 0;
     private sleep = false;
     readonly post = { 9: 0, 7: 0 };
     slept = 0;
@@ -70,6 +72,27 @@ export class Peripherals {
         this.slept += end - now;
         this.rtc.advance(end);
         this.checkWake();
+    }
+
+    waitControl(offset: number, width: Width, value?: number) {
+        if (!(this.power & 2)) return 0;
+        if (value !== undefined) this.wifiWait = merge(this.wifiWait, offset, width, value) & 0x3f0000;
+        return this.wifiWait;
+    }
+
+    // A single NTR with no wireless peer. Startup code sets/clears request
+    // bits even in single-player games. Never fabricate a transfer or IRQ.
+    wireless(offset: number, width: Width, value?: number) {
+        if (!(this.power & 2)) return 0;
+        const reg = offset & 0xffff;
+        if (width === 16) {
+            if (reg === 0x80ac && value !== undefined) this.txRequest &= ~value;
+            else if (reg === 0x80ae && value !== undefined) this.txRequest |= value & 15;
+            else if (reg === 0x80b0 && value === undefined) return this.txRequest | 0x10;
+            else throw new Error("Unsupported Wi-Fi register 0x" + reg.toString(16));
+            return 0;
+        }
+        throw new Error("Unsupported Wi-Fi access at 0x" + reg.toString(16));
     }
 
     access(id: CpuId, offset: number, width: Width, tick: number, value?: number) {

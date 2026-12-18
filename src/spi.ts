@@ -1,3 +1,4 @@
+import { Backup } from "./backup.js";
 import { microphoneAdc, type MicrophoneSource } from "./sound.js";
 import { crc16 } from "./card.js";
 import { merge, type CpuIo } from "./devices.js";
@@ -29,19 +30,20 @@ function defaultSettings() {
 }
 
 export class Firmware {
-    private readonly bytes?: Uint8Array;
-    private readonly record: Uint8Array;
+    readonly flash: Backup;
     readonly settings: Uint8Array;
     readonly x: (pixel: number) => number;
     readonly y: (pixel: number) => number;
 
     constructor(image?: Uint8Array) {
         let record: Uint8Array;
+        if (image && image.length !== 0x40000 && image.length !== 0x80000) {
+            throw new Error("Expected a 256 or 512 KiB DS firmware image");
+        }
+        // Scratch writes never touch the supplied image or a cartridge save.
+        this.flash = new Backup(image?.length ?? 0x40000, image);
         if (image) {
-            if (image.length !== 0x40000 && image.length !== 0x80000) {
-                throw new Error("Expected a 256 or 512 KiB DS firmware image");
-            }
-            const bytes = this.bytes = new Uint8Array(image);
+            const bytes = this.flash.bytes;
             const base = (image[0x20] | image[0x21] << 8) * 8;
             if (base < 0x100 || base > image.length - 512) throw new Error("Invalid firmware settings address");
             const records = [base, base + 256].map(p => bytes.subarray(p, p + 256)).filter(r =>
@@ -49,24 +51,19 @@ export class Firmware {
             if (!records.length) throw new Error("Both firmware settings CRCs are invalid");
             const [a, b] = records;
             record = b && ((b[0x70] - a[0x70]) & 127) === 1 ? b : a;
-        } else record = defaultSettings();
-        this.record = record;
+        } else {
+            record = defaultSettings();
+            this.flash.bytes.set([0xc0, 0x7f], 0x20);
+            for (const at of [0x3fe00, 0x3ff00]) this.flash.bytes.set(record.subarray(0, 0x74), at);
+        }
         this.settings = record.slice(0, 0x70);
         const view = new DataView(this.settings.buffer);
         this.x = calibration(view, 0);
         this.y = calibration(view, 1);
     }
 
-    read(address: number) {
-        if (this.bytes) return this.bytes[address & (this.bytes.length - 1)];
-        const at = address & 0x3ffff;
-        if (at === 0x20) return 0xc0; // 0x3fe00 / 8
-        if (at === 0x21) return 0x7f;
-        if (at >= 0x3fe00 && (at & 255) < 0x74) return this.record[at & 255];
-        return 0xff;
-    }
-
-    get capacityCode() { return this.bytes?.length === 0x80000 ? 0x13 : 0x12; }
+    read(address: number) { return this.flash.bytes[address & (this.flash.size - 1)]; }
+    get capacityCode() { return Math.log2(this.flash.size); }
 }
 
 export class Spi {
@@ -76,7 +73,6 @@ export class Spi {
     private selected = -1;
     private index = 0;
     private command = 0;
-    private address = 0;
     private shift = 0;
     private penEnabled = true;
     pen?: Point;
@@ -88,9 +84,10 @@ export class Spi {
     get penDown() { return this.penEnabled ? this.pen : undefined; }
     get off() { return !!(this.power[0] & 0x40); }
 
-    private deselect() {
+    private deselect(tick: number) {
+        if (this.selected === 1) this.firmware.flash.deselect(tick);
         this.selected = -1;
-        this.index = this.shift = this.address = 0;
+        this.index = this.shift = 0;
     }
 
     private touch(value: number, tick: number) {
@@ -117,24 +114,18 @@ export class Spi {
 
     private exchange(value: number, tick: number) {
         if (this.selected === 2) return this.touch(value, tick);
+        if (this.selected === 1) {
+            const reply = this.firmware.flash.exchange(value);
+            return this.index++ ? reply : 0;
+        }
         if (!this.index++) {
             this.command = value;
             return 0;
         }
-        if (this.selected === 0) {
-            const i = this.command & 3;
-            if (this.command & 128) return this.power[i];
-            if (i !== 1) this.power[i] = value & [0x7f, 0, 1, 3][i];
-            return 0;
-        }
-        if (this.command === 5) return 0; // Read-only flash, never programming.
-        if (this.command === 0x9f) return [0x20, 0x40, this.firmware.capacityCode][this.index - 2] ?? 0xff;
-        if (this.index <= 4) {
-            this.address = (this.address << 8) | value;
-            return 0;
-        }
-        if (this.command === 0x0b && this.index === 5) return 0;
-        return this.firmware.read(this.address++);
+        const i = this.command & 3;
+        if (this.command & 128) return this.power[i];
+        if (i !== 1) this.power[i] = value & [0x7f, 0, 1, 3][i];
+        return 0;
     }
 
     access(offset: number, width: Width, tick: number, value?: number) {
@@ -142,12 +133,12 @@ export class Spi {
             const next = merge(this.control, offset, width, value);
             const device = (next >>> 8) & 3;
             this.control = next & 0xff03;
-            if (this.selected !== device || !(next & 0x8000)) this.deselect();
+            if (this.selected !== device || !(next & 0x8000)) this.deselect(tick);
             if ((offset === 0x1c2 || width === 32) && (next & 0x8000)) {
                 if (device === 3) throw new Error("Unsupported ARM7 SPI device 3");
                 this.selected = device;
                 this.pending = next >>> 16;
-                if (device === 1 && !this.index && ![3, 5, 0x0b, 0x9f].includes(this.pending & 255)) {
+                if (device === 1 && !this.index && ![1, 2, 3, 4, 5, 6, 0x0a, 0x0b, 0x9f, 0xdb].includes(this.pending & 255)) {
                     throw new Error("Unsupported firmware SPI command 0x" + (this.pending & 255).toString(16));
                 }
                 this.deadline = tick + ((this.control & 0x400 ? 256 : 128) << (this.control & 3));
@@ -162,7 +153,7 @@ export class Spi {
         this.deadline = Infinity;
         this.response = this.exchange(this.pending & 255, edge);
         if (this.control & 0x400) this.response |= this.exchange(this.pending >>> 8, edge) << 8;
-        if (!(this.control & 0x800)) this.deselect();
+        if (!(this.control & 0x800)) this.deselect(tick);
         if (this.control & 0x4000) this.io.raise(23);
     }
 }

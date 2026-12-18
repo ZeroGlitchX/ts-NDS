@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit && tsc --noEmit --strict --target ES2022 --module NodeNext --lib ES2022 src/gamepads.ts src/machine.ts src/inputState.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit --strict --target ES2022 --module NodeNext --lib ES2022 src/gamepads.ts src/session.ts src/state.ts src/inputState.ts",
     "build:art": "node scripts/build-art.mjs",
-    "build:preview": "tsc && esbuild dist/main.js --bundle --loader:.webp=dataurl --target=es2022 --format=iife --outfile=dist/app.js",
+    "build:preview": "tsc && esbuild dist/worker.js --bundle --minify --target=es2022 --format=iife --outfile=dist/core.worker.txt && esbuild dist/main.js --bundle --loader:.txt=text --loader:.webp=dataurl --target=es2022 --format=iife --outfile=dist/app.js",
     "build": "npm run build:preview && node scripts/build-app.mjs",
     "test": "npm run build && node --test tests/*.test.mjs",
     "test:browser": "npm run build && node tests/preview.mjs",
@@ -16,11 +16,18 @@
     "video": "tsc && node scripts/video.mjs",
     "boot": "tsc && node scripts/boot.mjs",
     "sound": "tsc && node scripts/sound.mjs",
-    "verify": "npm run typecheck && npm test && node tests/preview.mjs"
+    "geometry": "tsc && node scripts/geometry.mjs",
+    "replay": "tsc && node scripts/replay.mjs",
+    "benchmark": "npm run build && node scripts/benchmark.mjs",
+    "rockwrestler": "tsc && node scripts/rockwrestler.mjs",
+    "verify": "npm run typecheck && npm test && node scripts/replay.mjs && node tests/preview.mjs"
   },
   "devDependencies": {
     "esbuild": "0.28.2",
     "playwright-core": "1.61.1",
     "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "fast-sha256": "1.3.0"
   }
 }

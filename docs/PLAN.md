@@ -1,6 +1,6 @@
 # ts-NDS milestones
 
-[Console preview](../README.md) · [Hardware references and experiments](TECHNICAL.md)
+[Browser player](../README.md) · [Hardware references and experiments](TECHNICAL.md)
 
 **First playable profile** — One retail NTR-001 in DS mode, one Slot-1 card, open lid, one stylus, no wireless peer or Slot-2 peripheral. Use a generated dual-program test first. Direct entry has documented initial registers and memory. Firmware boot is a separate path. DSi, 2DS and 3DS execution are outside this project.
 
@@ -64,32 +64,50 @@
 
 **Model checks passed** — [Milestone 5 verification](TECHNICAL.md#milestone-5-verification) records the native and captured audio hashes, microphone tests and queue measurements at 44.1 and 48 kHz. All 28 local cards reached 1,120,380 ticks. Twelve reached an unsupported Wi-Fi write in the extended two-frame check.
 
-- [ ] Compare sound and capture timing with a physical DS. Check speaker balance, live microphone levels and physical device switching.
+The browser sound test also passed a hands-on playback check.
+
+- [ ] Compare sound and capture timing with a physical DS. Check live microphone levels and physical device switching.
 
 ## 6. Geometry and 3D composition
 
-- [ ] Schedule geometry FIFO pressure, packed commands, fixed-point transforms, clipping, lighting, textures, depth, polygon IDs, transparency, edge marking and fog.
-- [ ] Feed the rasterized result into engine A and test display capture with both LCD assignments.
+- [x] Schedule geometry FIFO pressure, packed commands, fixed-point transforms, clipping, lighting, textures, depth, polygon IDs, transparency, edge marking and fog.
+- [x] Feed the rasterized result into engine A and test display capture with both LCD assignments.
 
 **Exit check** — Compare polygon lists, selected depth values and paired screen hashes for intersecting textured triangles, a translucent edge and a captured frame. Confirm that stalls affect guest time.
 
+**Model checks passed** — [Milestone 6 verification](TECHNICAL.md#milestone-6-verification) records the polygon IDs, depth samples and swapped LCD hashes. `npm run geometry` checks both capture paths and shows how a full FIFO delays an ARM9 store.
+
+- [ ] Compare geometry and raster timing with a physical DS. Refine interpolation, antialiasing, line buffering and bus contention.
+
 ## 7. Play a repeatable scene
 
-- [ ] Connect the core to the preview. Validate a candidate session before replacing the running game. Enable Pause, Reset and Eject with explicit clock and audio behavior.
-- [ ] Record a deterministic sequence through a screen transition, stylus action and audio change. Track tested game revision, board, boot profile and first divergence separately.
+- [x] Connect the core to the browser console. Validate a candidate session before replacing the running game. Enable Pause, Reset and Eject with explicit clock and audio behavior.
+- [x] Record a deterministic sequence through a screen transition, stylus action and audio change. Track tested game revision, board, boot profile and first divergence separately.
 
 **Exit check** — Replay at least 600 frames twice with identical input timestamps and compare both native screens, audio and state. Establish a desktop median and 95th percentile before optimizing.
 
+**Model checks passed** — [Milestone 7 verification](TECHNICAL.md#milestone-7-verification) covers the generated Star Relay card, both offline pages, two identical 600-frame runs and desktop frame times. `npm run replay` generates the playable card and comparison report. Of 28 local cards, 17 completed a 15-frame startup check. The other 11 reached the save interface.
+
+- [x] Recheck the first save access on each affected card in Milestone 8.
+- [x] Profile processor-heavy retail startup separately.
+
 ## 8. Preserve progress
 
-- [ ] Implement observed card save protocols and sizes independently of snapshots. Identify normalized media by content. Offer raw device **Import .sav** and **Export .sav** with backup, validation, overwrite confirmation, cancellation and offline fallback.
-- [ ] Add nine per-game persistent states and a session quick save. Version the format. Capture both CPUs, timing queues, partial transfers, graphics, audio, RTC and touch state. Protect newer card progress on state restore.
+- [x] Implement observed card save protocols and sizes independently of snapshots. Identify normalized media by content. Offer raw device **Import .sav** and **Export .sav** with backup, validation, overwrite confirmation, cancellation and offline fallback.
+- [x] Add nine per-game persistent states and a session quick save. Version the format. Capture both CPUs, timing queues, partial transfers, graphics, audio, RTC and touch state. Protect newer card progress on state restore.
 
 **Exit check** — Save in a game, export, import in a clean profile, restart and load the result. Check byte equality, wrong sizes, cancellation, blocked storage, cross-game isolation and recovery from interrupted writes. Repeat the replay test from a state in the middle of a transfer.
 
+**Model checks passed** — [Milestone 8 verification](TECHNICAL.md#milestone-8-verification) covers Star Relay revision 1, a clean-profile save round trip, protected restores, an aborted transaction and 600 matching frames after a mid-write restore. All 28 local retail cards reached the 15-frame checkpoint. Longer probes separate title screens and accessory requests from playable games.
+
+- [ ] Compare write timing with physical chips. Expand the save profiles only with evidence for the device and capacity.
+
 ## 9. Accuracy and packaging
 
-- [ ] Compare documented homebrew and measured hardware results. Separate unsupported devices, Slot-2 expansions, GBA mode and wireless experiments from verified DS support.
-- [ ] Recheck physical controllers and touch, architecture labels, local media exclusions, font notices and both offline entry points from a clean checkout.
+- [x] Compare documented homebrew and published hardware measurements. Separate unsupported devices, Slot-2 expansions, GBA mode and wireless experiments from verified DS support.
+- [x] Check simulated controller and stylus input, architecture labels, local media exclusions, font notices and both offline entry points from a clean checkout.
+- [ ] Recheck physical controllers and touch on a device with connected hardware.
 
 **Exit check** — Publish a compatibility table with measured limits, a reproducible build record and an artifact digest. Verify any published standalone download separately.
+
+**Local verification** — The [compatibility table](../README.md#compatibility) and [build record](TECHNICAL.md#milestone-9-verification) include offline Chrome readings and the artifact digest. The external test card passed all 23 checks. A fresh source export produced the same standalone bytes. Physical input checks, independent DS captures and verification of any future public download remain open.

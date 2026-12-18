@@ -1,8 +1,12 @@
+import { verifyProgress } from "./progressBrowser.mjs";
 import { verifyAudio } from "./audioBrowser.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { chromium } from "playwright-core";
+import { relayCard, targets } from "./relay.mjs";
+import { Session } from "../dist/session.js";
+import { frameTicks } from "../dist/video.js";
 import { fixture } from "./fixture.mjs";
 
 const standby = "data:image/webp;base64," + await readFile("assets/standby.webp", "base64");
@@ -15,7 +19,7 @@ async function verify(file) {
     const failures = [];
     page.on("pageerror", e => failures.push(e.message));
     page.on("request", r => {
-        if (r.url().startsWith("http") || file.startsWith("dist/") && !r.isNavigationRequest()) failures.push(r.url());
+        if (r.url().startsWith("http") || file.startsWith("dist/") && !r.isNavigationRequest() && !r.url().startsWith("blob:")) failures.push(r.url());
     });
     await page.addInitScript(() => {
         window.pads = [];
@@ -129,21 +133,125 @@ async function verify(file) {
     await page.waitForSelector("#sound-test:enabled");
     assert.equal(await page.isVisible("#error"), false);
 
-    await page.setInputFiles("#rom-file", {name: "probe.NDS", mimeType: "application/octet-stream", buffer: Buffer.from(fixture())});
-    await wait("#info-title", "VALLEY LIGHT");
+    const card = relayCard();
+    const tick = () => page.locator("#rom-info").evaluate(el => Number(el.dataset.tick));
+    const after = value => page.waitForFunction(t => Number(document.getElementById("rom-info").dataset.tick) > t, value);
+    const state = text => wait("#info-status", text);
+    const load = buffer => page.setInputFiles("#rom-file", {
+        name: "probe.NDS", mimeType: "application/octet-stream", buffer: Buffer.from(buffer)
+    });
+    await load(card);
+    await state("Running");
+    await after(frameTicks);
+    assert.equal(await page.textContent("#info-title"), "STAR RELAY");
+    assert.ok(await page.isHidden("#clear") && await page.isHidden("#prompt"));
+    assert.ok(await page.isEnabled("#pause-btn") && await page.isEnabled("#reset-btn"));
+    assert.ok(await page.isDisabled("#sound-test"));
+    const session = new Session(card);
+    const rest = { held: 0, closed: false };
+    session.frame(rest);
+    const check = async frame => {
+        for (const [id, screen] of [["#top", frame.upper], ["#bottom", frame.lower]]) {
+            const pixels = await page.locator(id).evaluate(el =>
+                Array.from(el.getContext("2d").getImageData(0, 0, 256, 192).data));
+            for (let i = 0; i < screen.length; i++) {
+                for (let j = 0; j < 3; j++) {
+                    const value = (screen[i] >>> (6 * j)) & 63;
+                    assert.equal(pixels[i * 4 + j], (value << 2) | (value >> 4));
+                }
+                assert.equal(pixels[i * 4 + 3], 255);
+            }
+        }
+    };
+    await check(session.frame(rest));
+    await page.keyboard.press("Enter");
+    await after(await tick() + frameTicks * 3);
+    session.frame({ ...rest, held: 8 });
+    await check(session.frame(rest));
+    const first = await canvas("#top");
+    const glass = await page.locator("#bottom").boundingBox();
+    const tap = ([x, y]) => page.mouse.click(glass.x + (x + .5) * glass.width / 256,
+        glass.y + (y + .5) * glass.height / 192);
+    await tap(targets[0]);
+    await after(await tick() + frameTicks * 4);
+    assert.notEqual(await canvas("#top"), first);
+    session.frame({ ...rest, pen: { x: 158, y: 96 } });
+    session.frame(rest);
+    await check(session.frame(rest));
+    await page.click("#pause-btn");
+    await state("Paused");
+    const stopped = await tick(), frozen = await canvas("#bottom");
+    await tap(targets[1]);
+    await page.waitForTimeout(80);
+    assert.equal(await tick(), stopped);
+    assert.equal(await canvas("#bottom"), frozen);
+    assert.ok(await page.isEnabled("#sound-test"));
+
+    // Fail at header, memory validation and guest execution, preserving the
+    // paused session and its LCDs throughout. Never install a stale candidate.
     await drop("corrupt.nds", [3, 2, 1]);
     await wait("#error", "Incomplete");
     await drop("other.nds", fixture({unit: 3}));
     await wait("#error", "DSi-only");
     await drop("test.zip", []);
     await wait("#error", ".nds");
-    assert.equal(await page.textContent("#info-title"), "VALLEY LIGHT");
-    await drop("enhanced.nds", fixture({unit: 2}));
+    await drop("misaligned.nds", fixture({arm9: 0x4001}));
+    await wait("#error", "word-aligned");
+    await drop("failed.nds", fixture({code9: [0xef420000]}));
+    await wait("#error", "SWI");
+    assert.equal(await page.textContent("#info-title"), "STAR RELAY");
+    assert.equal(await tick(), stopped);
+    assert.equal(await canvas("#bottom"), frozen);
+    await page.click("#pause-btn");
+    await after(stopped);
+    await drop("failed.nds", fixture({code9: [0xef430000]}));
+    await wait("#error", "0x43");
+    await after(await tick());
+    await page.click("#controls");
+    await state("Paused");
+    const modal = await tick();
+    await page.waitForTimeout(80);
+    assert.equal(await tick(), modal);
+    await page.keyboard.press("Escape");
+    await after(modal);
+    await page.click("#pause-btn");
+    await page.click("#reset-btn");
+    await page.waitForFunction(t => Number(document.getElementById("rom-info").dataset.tick) === t, frameTicks);
+    await state("Paused");
+    await page.click("#pause-btn");
+    await after(frameTicks);
+    const reset = new Session(card, undefined, session.machine.bus.slot.backup.bytes);
+    reset.frame(rest);
+    await check(reset.frame(rest));
+    const menu = await canvas("#bottom");
+    await connect(0, "Test pad");
+    await pad(0, [9]);
+    await pad(0);
+    await after(await tick() + 3 * frameTicks);
+    assert.notEqual(await canvas("#bottom"), menu);
+    await connect(0, null);
+    // The first VBlank wakes ARM9. The next one raises a runtime error.
+    const waitForBlank = [0xe3a00301, 0xe3a01001, 0xe5801210, 0xe3a01008, 0xe1c010b4, 0xef050000];
+    await drop("late.nds", fixture({unit: 2, code9: [...waitForBlank, 0xef050000, 0xef440000], code7: [0xef060000]}));
     await wait("#metadata", "DS mode");
+    await state("Stopped");
+    await wait("#error", "0x44");
     assert.ok(await page.isDisabled("#pause-btn"));
-    assert.equal(await page.isVisible("#error"), false);
+    assert.ok(await page.isEnabled("#reset-btn"));
     await page.click("#eject");
     await wait("#info-title", "No game card");
+    assert.equal(await canvas("#top"), top);
+    assert.equal(await canvas("#bottom"), lake);
+    assert.equal(await page.isVisible("#error"), false);
+    await page.evaluate(() => {
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([new Uint8Array(5)], "cancel.nds"));
+        window.dispatchEvent(new DragEvent("drop", { dataTransfer: transfer, cancelable: true }));
+        document.getElementById("eject").click();
+    });
+    await page.waitForTimeout(60);
+    assert.ok(await page.isHidden("#error"));
+    assert.equal(await page.textContent("#info-title"), "No game card");
 
     const rect = await page.locator("#bottom").boundingBox();
     await page.mouse.move(rect.x + 4, rect.y + 4);
@@ -276,7 +384,7 @@ async function verify(file) {
     await page.keyboard.up("x");
     await held();
     assert.deepEqual(failures, []);
-    console.log(file, "passed offline layout, standby art, display, audio, media, keyboard, touch and gamepad tests");
+    console.log(file, "passed offline layout, standby, native LCDs, playback, replacement, pause/reset/eject, inputs and controllers");
     await page.close();
 }
 
@@ -287,9 +395,13 @@ try {
         assert.equal(output.split(standby).length - 1, 1, bundle + " must embed the original WebP once");
     }
     for (const file of ["index.html", "dist/ts-NDS.html"]) await verify(file);
+    await verifyProgress(browser, "dist/ts-NDS.html");
     await verifyAudio(browser, "index.html", 44100);
     await verifyAudio(browser, "dist/ts-NDS.html", 48000);
-    assert.deepEqual(await readFile("dist/ts-NDS.html"), await readFile("dist/app/index.html"));
+    const portable = await readFile("dist/ts-NDS.html", "utf8");
+    assert.equal(portable, await readFile("dist/app/index.html", "utf8"));
+    assert.ok(portable.includes(await readFile("assets/press-start-2p-LICENSE.txt", "utf8")));
+    assert.ok(portable.includes(await readFile("assets/press-start-2p.woff2", "base64")));
 } finally {
     await browser.close();
 }

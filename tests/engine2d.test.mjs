@@ -242,3 +242,18 @@ test("six-bit components survive alpha blending and master brightness until the 
     draw(1);
     assert.equal(bus.video.lower[256], 47 | 47 << 6 | 31 << 12);
 });
+
+test("whole tile fetches preserve both words, flip order, transparent pen and next-line writes", () => {
+    const { show, reg, put, draw } = setup();
+    show(0x100);
+    reg(8, 0x1080);
+    put(bg + 0x8000, 0x400);
+    put(bg, 0x01000201, 32);
+    put(bg + 4, 0x02000102, 32);
+    assert.deepEqual([...draw().slice(0, 8)], [blue, green, red, blue, red, green, blue, red]);
+    put(bg + 8, 0x02020202, 32);
+    put(bg + 12, 0x01010101, 32);
+    put(pal + 2, blue);
+    put(pal + 4, red);
+    assert.deepEqual([...draw(1).slice(0, 8)], [blue, blue, blue, blue, red, red, red, red]);
+});

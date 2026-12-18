@@ -1,3 +1,4 @@
+import { frameMs } from "./session.js";
 import { element, load, save } from "./dom.js";
 import { StereoQueue, chime, maxBuffers } from "./audio.js";
 import { microphoneAdc } from "./sound.js";
@@ -9,6 +10,8 @@ export function setupAudio(report: (message?: string) => void) {
     const mic = element<HTMLButtonElement>("mic-toggle");
     const meter = element<HTMLMeterElement>("mic-level");
     let context: AudioContext | undefined, gain: GainNode | undefined, queue: StereoQueue | undefined;
+    let running = false;
+    let currentInput: Float32Array | undefined;
     let muted = load("mute") === "true";
     let timer = 0, playback = 0, request = 0, monitor = 0;
     let stream: MediaStream | undefined, input: MediaStreamAudioSourceNode | undefined;
@@ -40,7 +43,7 @@ export function setupAudio(report: (message?: string) => void) {
         playback++;
         clearInterval(timer);
         queue?.pause();
-        test.disabled = false;
+        test.disabled = running;
         test.textContent = "Test";
     }
 
@@ -54,6 +57,7 @@ export function setupAudio(report: (message?: string) => void) {
         mic.textContent = "Enable";
         mic.setAttribute("aria-pressed", "false");
         meter.value = 0;
+        currentInput = undefined;
     }
 
     function stop() {
@@ -68,7 +72,9 @@ export function setupAudio(report: (message?: string) => void) {
             gain.connect(audio.destination);
             queue = new StereoQueue(audio, gain);
             audio.onstatechange = () => {
-                if (audio === context && audio.state !== "running") stop();
+                if (audio !== context) return;
+                if (audio.state !== "running") stop();
+                else if (running) queue?.resume();
             };
             update();
         }
@@ -131,13 +137,15 @@ export function setupAudio(report: (message?: string) => void) {
             }
             input = audio.createMediaStreamSource(result);
             const analyser = audio.createAnalyser();
-            analyser.fftSize = 1024;
+            analyser.fftSize = 2048;
             input.connect(analyser);
             const data = new Float32Array(analyser.fftSize);
             mic.textContent = "Disable";
             const measure = () => {
                 if (token !== request) return;
                 analyser.getFloatTimeDomainData(data);
+                // Keep one guest frame of the latest local mono samples.
+                currentInput = data.subarray(-Math.round(audio.sampleRate * frameMs / 1000));
                 let peak = 0;
                 for (const s of data) peak = Math.max(peak, Math.abs(microphoneAdc(s) - 2048));
                 meter.value = peak;
@@ -154,4 +162,32 @@ export function setupAudio(report: (message?: string) => void) {
     document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
     window.addEventListener("pagehide", stop);
     navigator.mediaDevices?.addEventListener("devicechange", stop);
+
+    function unlock() {
+        try {
+            const audio = open();
+            if (audio.state !== "running") void audio.resume().catch(() => {});
+        } catch {
+            // The machine can still run without a Web Audio device.
+        }
+    }
+
+    return {
+        unlock,
+        stopMic,
+        play(active: boolean) {
+            running = active;
+            stopTest();
+            if (running) {
+                unlock();
+                queue?.resume();
+            }
+        },
+        get microphone() { return currentInput; },
+        submit(audio: Int16Array) {
+            if (!running || !queue || context?.state !== "running") return;
+            queue.resume();
+            queue.submit(audio);
+        }
+    };
 }

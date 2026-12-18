@@ -1,18 +1,15 @@
 import { element } from "./dom.js";
 import { stylusPixel, type Point } from "./inputState.js";
 
-export function setupStylus(canvas: HTMLCanvasElement, sample: (point?: Point) => void) {
+export function setupStylus(canvas: HTMLCanvasElement, sample: (point?: Point) => void, restore: () => void) {
     const ctx = canvas.getContext("2d")!;
-    const original = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    let inGame = false;
     const prompt = element("prompt");
     const readout = element("coords");
     const clear = element<HTMLButtonElement>("clear");
     let owner: number | undefined, last: Point | undefined;
 
-    function draw(event: PointerEvent) {
-        const rect = canvas.getBoundingClientRect();
-        const p = stylusPixel(event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height);
-        if (p.x === last?.x && p.y === last.y) return;
+    function ink(p: Point) {
         ctx.beginPath();
         ctx.moveTo((last ?? p).x + .5, (last ?? p).y + .5);
         ctx.lineTo(p.x + .5, p.y + .5);
@@ -23,6 +20,13 @@ export function setupStylus(canvas: HTMLCanvasElement, sample: (point?: Point) =
         ctx.lineWidth = 1.6;
         ctx.strokeStyle = "#cfffff";
         ctx.stroke();
+    }
+
+    function draw(event: PointerEvent) {
+        const rect = canvas.getBoundingClientRect();
+        const p = stylusPixel(event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height);
+        if (p.x === last?.x && p.y === last.y) return;
+        if (!inGame) ink(p);
         last = p;
         sample(p);
         readout.textContent = `X ${p.x} · Y ${p.y}`;
@@ -41,7 +45,7 @@ export function setupStylus(canvas: HTMLCanvasElement, sample: (point?: Point) =
         owner = event.pointerId;
         canvas.setPointerCapture(owner);
         prompt.hidden = true;
-        clear.disabled = false;
+        clear.disabled = inGame;
         draw(event);
     };
     canvas.onpointermove = event => {
@@ -53,7 +57,7 @@ export function setupStylus(canvas: HTMLCanvasElement, sample: (point?: Point) =
     canvas.oncontextmenu = e => e.preventDefault();
     clear.onclick = () => {
         release();
-        ctx.putImageData(original, 0, 0);
+        restore();
         readout.textContent = "Touch lower screen";
         canvas.focus({ preventScroll: true });
         clear.disabled = true;
@@ -62,4 +66,12 @@ export function setupStylus(canvas: HTMLCanvasElement, sample: (point?: Point) =
     window.addEventListener("blur", release);
     document.addEventListener("visibilitychange", release);
     for (const dialog of document.querySelectorAll("dialog")) dialog.addEventListener("beforetoggle", release);
+
+    return (active: boolean) => {
+        release();
+        inGame = active;
+        prompt.hidden = clear.hidden = active;
+        clear.disabled = true;
+        readout.textContent = "Touch lower screen";
+    };
 }

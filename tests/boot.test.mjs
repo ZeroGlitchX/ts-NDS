@@ -202,3 +202,51 @@ test("direct IRQ vectors call guest handlers, restore scratch registers and retu
         assert.deepEqual(cpu.r, saved);
     }
 });
+
+test("VBlankIntrWait dispatches the guest IRQ handler before consuming its BIOS check bit", () => {
+    const words = [
+        0xef050000, 0xe3a06001, 0xeafffffe, // wait, mark completion, loop
+        0xe5940000, 0xe5840000,             // read and acknowledge IF
+        0xe5951000, 0xe1811000, 0xe5851000, // OR serviced bits into the check word
+        0xe12fff1e                          // BX LR
+    ];
+    for (const id of [9, 7]) {
+        const m = Machine.directBoot(fixture({ code9: words, code7: words }));
+        const cpu = id === 9 ? m.arm9 : m.arm7, io = m.bus.io[id];
+        m.bus.io[16 - id].halted = true;
+        cpu.cpsr = 0x1f;
+        cpu.r[4] = 0x04000214;
+        cpu.r[5] = id === 9 ? 0x03003ff8 : 0x0380fff8;
+        m.bus.write(cpu, cpu.r[5] + 4, 32, cpu.pc + 12);
+        m.bus.write(cpu, cpu.r[5], 32, 5);
+        io.ie = 3;
+        m.step();
+        assert.equal(m.bus.read(cpu, cpu.r[5], 32), 4);
+        assert.ok(io.halted && io.ime);
+        io.raise(1);
+        m.runUntil(() => io.halted && !io.flags, 300);
+        assert.equal(cpu.r[6], 0);
+        assert.equal(m.bus.read(cpu, cpu.r[5], 32), 6);
+        io.raise(0);
+        m.runUntil(() => cpu.r[6] === 1, 300);
+        assert.equal(io.flags, 0);
+        assert.equal(io.waitMask, 0);
+        assert.equal(m.bus.read(cpu, cpu.r[5], 32), 6);
+    }
+});
+
+test("IntrWait can consume a prior match immediately on ARM7 but ARM9 waits for an IRQ", () => {
+    const words = [0xef040000, 0xeafffffe];
+    for (const id of [9, 7]) {
+        const m = Machine.directBoot(fixture({ code9: words, code7: words }));
+        const cpu = id === 9 ? m.arm9 : m.arm7, io = m.bus.io[id];
+        m.bus.io[16 - id].halted = true;
+        cpu.cpsr = 0x1f;
+        cpu.r.set([0, 2]);
+        const check = id === 9 ? 0x03003ff8 : 0x0380fff8;
+        m.bus.write(cpu, check, 32, 6);
+        m.step();
+        assert.equal(io.halted, id === 9);
+        assert.equal(m.bus.read(cpu, check, 32), id === 9 ? 6 : 4);
+    }
+});

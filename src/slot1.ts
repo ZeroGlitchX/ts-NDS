@@ -1,3 +1,4 @@
+import { Backup, saveSize } from "./backup.js";
 import { merge, type CpuIo } from "./devices.js";
 import type { CpuId, Width } from "./ipc.js";
 
@@ -14,17 +15,26 @@ export class Slot1 {
     private remaining = 0;
     private data = 0;
     private block = 0;
-    deadline = Infinity;
+    private romDeadline = Infinity;
+    private spiDeadline = Infinity;
+    private pending = 0;
+    private response = 0;
+    backup = new Backup(0);
+
+    get deadline() { return Math.min(this.romDeadline, this.spiDeadline, this.backup.deadline); }
     chipId = 0;
 
     constructor(private readonly io: Record<CpuId, CpuIo>) {}
 
-    insert(image: Uint8Array) {
+    insert(image: Uint8Array, save?: Uint8Array) {
+        this.backup = new Backup(saveSize(image) || save?.length || 0, save);
         this.image = new Uint8Array(image);
         // A synthetic manufacturer and size code for the direct-entry model.
         const size = Math.min(512, Math.max(1, (128 << Math.min(12, image[0x14])) >> 10));
         this.chipId = 0xc2 | ((size <= 128 ? size - 1 : 0x100 - size / 256) << 8);
     }
+
+    get content() { return this.image; }
 
     get owner(): CpuId { return this.exmem[9] & 0x800 ? 7 : 9; }
 
@@ -51,7 +61,7 @@ export class Slot1 {
         this.remaining = code === 7 ? 4 : code ? 256 << code : 0;
         this.block = 0;
         this.control |= 0x80000000;
-        this.deadline = tick + (8 + (this.control & 0x1fff) + (this.remaining ? 4 + this.gap : 0)) * this.period;
+        this.romDeadline = tick + (8 + (this.control & 0x1fff) + (this.remaining ? 4 + this.gap : 0)) * this.period;
     }
 
     private get period() { return this.control & 0x08000000 ? 16 : 10; }
@@ -64,8 +74,14 @@ export class Slot1 {
     }
 
     advance(tick: number) {
-        if (tick < this.deadline) return;
-        this.deadline = Infinity;
+        this.backup.advance(tick);
+        if (tick >= this.spiDeadline) {
+            this.response = this.backup.exchange(this.pending);
+            if (!(this.aux & 64)) this.backup.deselect(this.spiDeadline);
+            this.spiDeadline = Infinity;
+        }
+        if (tick < this.romDeadline) return;
+        this.romDeadline = Infinity;
         if (!this.remaining) return this.complete();
         if (this.opcode === 0x9f) this.data = 0xffffffff;
         else if (this.opcode === 0x90 || this.opcode === 0xb8) this.data = this.chipId;
@@ -94,13 +110,16 @@ export class Slot1 {
         }
         if (cpu !== this.owner) return 0;
         if (reg === 0x1a0) {
-            if (value !== undefined) {
-                this.aux = merge(this.aux, offset, width, value) & 0xe043;
-                if ((offset === 0x1a2 || width === 32) && (this.aux & 0xa000) === 0xa000) {
-                    throw new Error("Unsupported Slot-1 save SPI transfer");
+            if (value !== undefined && this.spiDeadline === Infinity) {
+                const next = merge(this.aux, offset, width, value);
+                this.aux = next & 0xe043;
+                if ((this.aux & 0xa000) !== 0xa000) this.backup.deselect(tick);
+                else if (offset === 0x1a2 || width === 32) {
+                    this.pending = (next >>> 16) & 255;
+                    this.spiDeadline = tick + (128 << (this.aux & 3));
                 }
             }
-            return this.aux;
+            return this.aux | (this.spiDeadline < Infinity ? 128 : 0) | (this.response << 16);
         }
         if (reg === 0x1a4) {
             if (value !== undefined && !(this.control >>> 31)) {
@@ -121,7 +140,7 @@ export class Slot1 {
                 this.control &= ~0x800000;
                 this.remaining -= 4;
                 this.block += 4;
-                if (this.remaining) this.deadline = tick + this.period * (4 + (this.block % 512 ? 0 : this.gap));
+                if (this.remaining) this.romDeadline = tick + this.period * (4 + (this.block % 512 ? 0 : this.gap));
                 else this.complete();
             }
             return this.data;

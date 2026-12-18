@@ -1,6 +1,6 @@
 # Original DS hardware and verification
 
-[Console preview](../README.md) · [Milestones](PLAN.md)
+[Browser player](../README.md) · [Milestones](PLAN.md)
 
 ## Target and evidence
 
@@ -18,9 +18,9 @@ Use the following sources to separate product specifications, component behavior
 | Martin Korth, [GBATEK](https://problemkaputt.de/gbatek.htm), DS Technical Data, DS Memory Maps, DS Display Dimensions / Timings, DS Power Control and DS 3D Final 2D Output | Working memory sizes, LCD clock model, routing and engine A composition. Treat uncertain or model-specific notes as hypotheses. |
 | [GBATEK](https://problemkaputt.de/gbatek.htm), DS Cartridge Header, DS Inter Process Communication, EXTKEYIN and DS Touch Screen Controller | Card offsets, two FIFO directions, pen signal and ARM7 SPI. Search by the register names below. |
 
-## Preview boundary
+## Browser and machine boundary
 
-The browser uses [card inspection](../src/card.ts) and [button and stylus samples](../src/inputState.ts). The headless [machine](../src/machine.ts) runs the generated test separately in Node. The preview decodes [*Valley Lights*](../assets/standby.webp) once, draws the two halves at native resolution, then enables the stylus so Clear restores the lower half. The [audio controls](../src/audioControls.ts) run a separate DS mixer test through Web Audio. Neither the preview nor its sound test advances a card session. The diagram in the README labels the target hardware separately from these preview features.
+The [player](../src/player.ts) launches a [worker](../src/worker.ts) from JavaScript embedded in the page. Its [session](../src/session.ts) uses the same [machine](../src/machine.ts) as the Node replay. While idle, the browser decodes [*Valley Lights*](../assets/standby.webp) once and draws its two halves. Clear restores the lake. During play the canvases only display completed LCDs. The [speaker test](../src/audioControls.ts) is available in standby and during a manual pause.
 
 [Controller profiles](../src/gamepads.ts) map browser button and axis codes to positive host bits. [Setup](../src/padSetup.ts) edits a draft until Apply. [Input](../src/input.ts) merges independent keyboard, pointer and gamepad sources so releasing one source leaves another held. [Stylus handling](../src/stylus.ts) accepts one owner until release, cancellation or focus loss. All settings use the `ts-nds:` prefix. A storage failure leaves the session usable.
 
@@ -53,9 +53,9 @@ Advance to the next observable transfer or device deadline. Stop a CPU at a shar
 
 Route engine A and B outputs through ARM9 `POWCNT1` at `0x04000304`. Bit 15 chooses whether A drives the lower or upper screen. The 3D result can enter A as BG0. Swapping the LCD destinations leaves the touch sensor fixed. Exercise this by drawing distinct test grids on both screens, swapping, then touching the same lower corner.
 
-The preview packs the low ten controls in KEYINPUT order and places X/Y in host bits 10/11. Convert to active-low `KEYINPUT` at `0x04000130`. On ARM7 `EXTKEYIN` at `0x04000136`, X/Y occupy bits 0/1, pen down is active low on bit 6 and lid closed sets bit 7. The open, idle preview reports `0x03FF` and `0x007F`. Inspect `.handheld` data attributes `data-keyinput` and `data-extkeyin` while holding buttons. The one-piece preview keeps the emulated lid signal open.
+The player packs the low ten controls in KEYINPUT order and places X/Y in host bits 10/11. Convert to active-low `KEYINPUT` at `0x04000130`. On ARM7 `EXTKEYIN` at `0x04000136`, X/Y occupy bits 0/1, pen down is active low on bit 6 and lid closed sets bit 7. The open, idle console reports `0x03FF` and `0x007F`. Inspect `.handheld` data attributes `data-keyinput` and `data-extkeyin` while holding buttons. The browser player keeps the emulated lid signal open.
 
-The bottom canvas gives integer LCD coordinates. The [headless touch controller](#card-touch-and-clock) converts recorded LCD positions to raw SPI samples. Browser input remains independent until Milestone 7.
+The bottom canvas gives integer LCD coordinates. The [touch controller](#card-touch-and-clock) converts both live and recorded LCD positions to raw SPI samples.
 
 ## First experiment
 
@@ -186,7 +186,7 @@ Hashes cover one 256 × 192 screen in row order, with each packed RGB666 sample 
 
 The [regression test](../tests/video.test.mjs) checks 384 HBlank writes across two frames. The sprite starts at X=120 on row 95 and continues at X=136 on row 96. Bank D captures engine A at offset `0x8000` and then becomes background memory. All 49,152 halfwords read back at `0x06028000` match the first lower LCD after conversion to RGB555 and setting bit 15. Separate tests cover short captures, wraparound, blended sources, delayed activation and FIFO transfers.
 
-**Accuracy limits** — These hashes and deadlines describe the model. No instrumented NTR-001 capture was available. The renderer samples a row at the ARM9 HBlank edge. Dot-level register changes, sprite fetch budgets, VRAM contention, precise FIFO request timing, LCD power transitions and some window edge cases still need hardware comparison. Texture mappings and the 3D input await Milestone 6. The browser continues to run the console preview independently of this headless experiment.
+**Accuracy limits** — These hashes and deadlines describe the model. No instrumented NTR-001 capture was available. The renderer samples a row at the ARM9 HBlank edge. Dot-level register changes, sprite fetch budgets, VRAM contention, precise FIFO request timing, LCD power transitions and some window edge cases still need hardware comparison. The [Milestone 6 renderer](#milestone-6-verification) adds texture mappings and the 3D input.
 
 ## Milestone 4 verification
 
@@ -204,7 +204,7 @@ The [regression test](../tests/video.test.mjs) checks 384 HBlank writes across t
 
 The [loader](../src/bus.ts) reserves the top 2 KiB of main RAM. It places synthetic chip IDs and card CRC fields at `0x027FF800` and `0x027FFC00`, a boot flag at `0x027FFC40`, user settings at `0x027FFC80` and the 512-byte card header at `0x027FFE00`. For direct-boot data comparisons, the ARM9 range `0xFFFF0020–0xFFFF00BB` mirrors bytes `0xC0–0x15B` of the supplied header. This read-only range provides no executable BIOS or independent authentication.
 
-The [direct-boot services](../src/services.ts) cover WaitByLoop (03), IntrWait and VBlankIntrWait (04–05), Halt (06), ARM7 Sleep (07), Div (09), CpuSet and CpuFastSet (0B–0C), Sqrt (0D), CRC16 (0E) and a debugger-absent reply (0F). The wait calls use a simplified enabled-pending mask and acknowledge matching interrupt flags. They do not reproduce the full BIOS interrupt-check protocol. Small original ARM routines save scratch registers and dispatch hardware IRQs through the guest pointers at DTCM + `0x3FFC` and `0x0380FFFC`, following the [GBATEK interrupt map](https://doc.kodewerx.org/documents/gbatek.html). A test returns from each guest handler into interrupted Thumb code. Unknown services stop with CPU, tick, PC, opcode and requested operation.
+The [direct-boot services](../src/services.ts) cover WaitByLoop (03), IntrWait and VBlankIntrWait (04–05), Halt (06), ARM7 Sleep (07), Div (09), CpuSet and CpuFastSet (0B–0C), Sqrt (0D), CRC16 (0E) and a debugger-absent reply (0F). With IRQs enabled, IntrWait and VBlankIntrWait leave IF for the guest handler, then consume the requested bits of the BIOS check word at ARM9 DTCM + `0x3FF8` or ARM7 `0x0380FFF8` on IRQ return. Unrelated interrupts run their handlers and resume the wait. ARM9 waits for at least one interrupt even when asked to keep an old match. See [GBATEK, SWI 04h–05h](https://fabiensanglard.net/another_world_polygons_GBA/gbatech.html). Programs with IRQs masked in CPSR keep the polling fallback for generated direct-boot fixtures. Small original ARM routines save scratch registers and dispatch hardware IRQs through the guest pointers at DTCM + `0x3FFC` and `0x0380FFFC`, following the [GBATEK interrupt map](https://doc.kodewerx.org/documents/gbatek.html). A test returns from each guest handler into interrupted Thumb code. Unknown services stop with CPU, tick, PC, opcode and requested operation.
 
 For optional local tests, supply `--firmware` alone with a card to use the settings in direct boot. Add both BIOS files to start at reset. Keep these paths inside the ignored directories.
 
@@ -215,9 +215,9 @@ npm run boot -- --card roms/example.nds --firmware firmware/firmware.bin --bios9
 
 ### Card, touch and clock
 
-[Slot-1](../src/slot1.ts) models decoded header (00), dummy (9F), ID (90/B8) and data (B7) requests. EXMEMCNT grants the port to one CPU. Each word waits for the owner to read CARD_DATA_RD before scheduling another. DMA uses ARM9 timing 5 or ARM7 timing 2, with optional completion IRQ 19. [Card tests](../tests/slot1.test.mjs) cover ownership, gaps, address redirection, 4 KiB wrapping, trimmed data and the [empty Slot-2 bus](https://pcy.be/tmp/img/gbatek.pdf#page=139). [NitroFiles](../src/nitro.ts) checks filename, allocation and overlay tables and returns raw file extents for inspection. Guest software must read and interpret the bytes through Slot-1. Encrypted commands, overlay decompression by the host and save-device writes are outside this model.
+[Slot-1](../src/slot1.ts) models decoded header (00), dummy (9F), ID (90/B8) and data (B7) requests. EXMEMCNT grants the port to one CPU. Each word waits for the owner to read CARD_DATA_RD before scheduling another. DMA uses ARM9 timing 5 or ARM7 timing 2, with optional completion IRQ 19. [Card tests](../tests/slot1.test.mjs) cover ownership, gaps, address redirection, 4 KiB wrapping, trimmed data and the [empty Slot-2 bus](https://pcy.be/tmp/img/gbatek.pdf#page=139). [NitroFiles](../src/nitro.ts) checks filename, allocation and overlay tables and returns raw file extents for inspection. Guest software must read and interpret the bytes through Slot-1. Encrypted commands and host-side overlay decompression remain outside this model. The [save chip](#milestone-8-verification) uses the auxiliary serial port.
 
-The [SPI controller](../src/spi.ts) times transfers, holds chip select across bytes and can issue completion IRQ 23. The pen uses the serial format and power control in [TI’s TSC2046 data sheet](https://www.ti.com/lit/ds/symlink/tsc2046.pdf#page=16). PENIRQ appears on EXTKEYIN bit 6. X and Y come from two calibration points, with synthetic pressure and no analog noise. Optional 256 or 512 KiB firmware is read-only. The loader checks both user-record CRCs and the seven-bit update counter, including rollover. Without firmware, the model supplies a generated calibration record. [GBATEK](https://doc.kodewerx.org/documents/gbatek.html) describes DS card ports, user settings, key inputs, SPI and the RTC.
+The [SPI controller](../src/spi.ts) times transfers, holds chip select across bytes and can issue completion IRQ 23. The pen uses the serial format and power control in [TI’s TSC2046 data sheet](https://www.ti.com/lit/ds/symlink/tsc2046.pdf#page=16). PENIRQ appears on EXTKEYIN bit 6. X and Y come from two calibration points, with synthetic pressure and no analog noise. Guest writes go to a private copy of the optional 256 or 512 KiB firmware. The supplied bytes remain unchanged. The loader checks both user-record CRCs and the seven-bit update counter, including rollover. Without firmware, the model supplies a generated calibration record. [GBATEK](https://doc.kodewerx.org/documents/gbatek.html) describes DS card ports, user settings, key inputs, SPI and the RTC.
 
 `machine.runTo(tick)` advances to a recorded timestamp. `machine.setInput({held, pen, closed})` applies the new state. Each CPU has its own KEYCNT and IRQ 12. Closing the lid changes the sensor, then guest software requests sleep. Both CPUs and the LCD pause. The [serial RTC](../src/rtc.ts) keeps running at 67,027,964 model ticks per second. Its default epoch is midnight UTC on 1 January 2000, with an optional `rtcSeconds` seed. [Peripheral tests](../tests/peripherals.test.mjs) exercise leap day, clock interrupts, power registers, pen release and wake. Opening the lid raises ARM7 IRQ 22.
 
@@ -250,9 +250,9 @@ The [sound model](../src/sound.ts) implements ARM7 channel and mixer registers f
 
 Pass `microphone(tick)` as a boot option for deterministic mono input in the range −1 to 1. ARM7 SPI channel 6 samples this source on the command’s completion edge. Silence converts to 2048 in 12-bit mode. Amplifier enable and gain use power management registers 2 and 3. The four gain settings scale the input by 1, 2, 4 and 8 relative to the lowest setting. See [TI’s TSC2046 serial interface](https://www.ti.com/lit/ds/symlink/tsc2046.pdf#page=16) and [GBATEK’s DS touch controller and amplifier descriptions](https://doc.kodewerx.org/documents/gbatek.html). [SPI tests](../tests/peripherals.test.mjs) check the sampling tick, clipping, 8-bit conversion, mute and isolation from pen conversions.
 
-The browser’s **Test** button programs three PCM16 voices on a separate instance of the same mixer. [Web Audio output](../src/audio.ts) submits 512-frame stereo buffers at the model rate and lets the browser resample to the device rate. Up to four blocks, about 62.6 ms of sample data, can be scheduled. An overrun replaces old blocks with the newest one. Pausing stops and disconnects every pending source and drops any partial block.
+The browser’s **Test** button programs three PCM16 voices on a separate instance of the same mixer. [Web Audio output](../src/audio.ts) collects 512 stereo frames at the model rate and lets the browser resample to the device rate. The speaker test queues up to four blocks. Live playback starts with 34 ms of lead and caps the queue at eight blocks. When less than 22 ms remains, the player finds a matching segment across both channels and uses overlap-add to extend the next block. Above 60 ms of lead, it shortens a block by about 6 ms to reduce latency. This can make repetitions audible under sustained load. It affects only browser output. An overrun replaces old blocks with the newest one. Pausing stops and disconnects every pending source and drops any partial block.
 
-The [input meter](../src/audioControls.ts) requests the browser microphone only on **Enable**. No live stream is recorded, persisted, transmitted or monitored through the speakers. Cancelling a pending request releases any late grant. Hiding the page, leaving it, suspending audio or changing devices stops playback and releases the microphone. The meter uses the same ADC conversion as SPI. Connecting live input to a running card belongs to Milestone 7.
+The [input meter](../src/audioControls.ts) requests the browser microphone only on **Enable**. The player never persists the stream or routes it directly to the speakers. Cancelling a pending request releases any late grant. Hiding the page, leaving it, suspending audio or changing devices stops playback and releases the microphone. The meter uses the same ADC conversion as SPI. During play, the worker receives the latest frame of mono samples and indexes them by the SPI sampling tick.
 
 ### Reproduction and limits
 
@@ -270,6 +270,197 @@ The [input meter](../src/audioControls.ts) requests the browser microphone only 
 
 **Accuracy limits** — The hashes measure reproducibility within this model. Physical NTR timing, amplifier behavior, capture FIFO latency, sample fetch contention, exact manual-mode behavior and bias ramp delays still need hardware comparison. The output represents the DAC sample stream and omits analog filtering and PWM carrier edges. Actual speakers, microphone quality and physical device switching need hands-on checks.
 
+## Milestone 6 verification
+
+### Geometry commands and timing
+
+The [ARM9 command ports](../src/gx.ts) use the DS 3D register descriptions, geometry command table and FIFO notes in [GBATEK](https://fabiensanglard.net/another_world_polygons_GBA/gbatech.html). The [melonDS hardware observations](https://melonds.kuribo64.net/board/thread.php?pid=4025) supplement the Z transformation, W comparison tolerance and highlight shading. Both are community references. The Nintendo operations manual covers the displays and controls. These tests have no instrumented DS traces.
+
+- ARM9 writes packed commands at `0x04000400–0x0400043F` or uses individual command ports. The decoder expands zero-parameter commands and consumes one queue entry per argument. It checks the space needed for the entire write before accepting any part of it.
+- GXSTAT counts the 256-entry FIFO separately from its four-entry pipeline. Low and empty conditions can request interrupt 21. ARM9 DMA timing 7 sends up to 112 words per request when the FIFO is below half capacity. The remaining count and addresses survive the gap between bursts.
+- Command costs use two model ticks per 33.5 MHz bus clock. SWAP_BUFFERS waits for the start of VBlank, hands the polygon list to the renderer and delays later commands by 392 bus clocks. The next list can be built independently of the displayed image.
+- [Queue tests](../tests/geometry.test.mjs) compare the same ARM9 store with and without a full FIFO. The CPU writes a marker to RAM and the test observes it at tick 6 with room or tick 45 under pressure. The full case retries at ticks 2, 38 and 40 before the command succeeds once. Another test expands 70 packed words into 280 identity commands and verifies that DMA never rereads a pending word.
+
+### Transforms and rendering
+
+[Matrices](../src/matrices.ts) use signed 20.12 components, a row-vector convention and a single truncation after each dot product. Products that exceed the exact integer range of a JavaScript number use a wide integer calculation. The position and direction stacks move together. Scaling in simultaneous mode leaves light directions unchanged.
+
+[Geometry processing](../src/geometry.ts) supports direct colors, material and light registers, normals, texture coordinate generation, triangle and quad lists and strips. It clips against all six homogeneous planes before dividing by W and uses four subpixel bits for the viewport. The model caps each list at 2,048 polygons and 6,144 vertices. Tests check matrix and vector readback, stack errors, partial vertices, clipping, winding, lighting and capacity.
+
+[Texture sampling](../src/texture.ts) uses banks A–D for image data and E–G for palettes, including the paired index data in slot 1 for compressed 4 × 4 blocks. Tests cover direct color, the three indexed widths, both indexed alpha formats and compressed textures. Repeat, flip, clamp and transparent palette entry zero are independent of the 2D tile maps.
+
+The [software renderer](../src/renderer.ts) draws opaque surfaces before translucent ones. It keeps separate polygon IDs, 24-bit depth and RGB666 with five-bit alpha. It interpolates Z in screen space and weights color, texture coordinates and W by reciprocal W. The equal-depth test allows a difference of 512 for Z and 255 for W. [Pixel tests](../tests/renderer.test.mjs) cover ID-based blending, depth writes, shadows, toon shading, fog, edge marking and rear-plane bitmaps.
+
+Engine A receives the 3D result as BG0. The lower two BG0CNT bits set priority, and BG0HOFS selects a 256-pixel image followed by 256 transparent pixels. The composition step retains the full six-bit color and uses the pixel’s alpha when blending with a selected second target. Display capture can read engine A before master brightness and LCD routing, or read the raw 3D layer with its transparency bit.
+
+### Reproduce the LCD comparison
+
+Run `npm run geometry`. The [generated fixture](../tests/geometry.mjs) programs the display, texture banks and capture through mapped registers. ARM9 starts a 54-word DMA transfer and waits. The geometry engine accepts nine vertices and three polygons. IDs 8 and 16 have opposing depth gradients. ID 24 has alpha 15 and keeps the previous depth. The other LCD shows a 2D reference grid.
+
+| Pixel | Opaque ID | Translucent ID | Stored depth | Final alpha |
+| --- | ---: | ---: | ---: | ---: |
+| (80, 84) | 8 | — | 6,124,976 | 31 |
+| (176, 84) | 16 | — | 5,912,196 | 31 |
+| (128, 96) | 16 | 24 | 8,690,242 | 31 |
+| (62, 155) | 0 | 24 | 16,777,215 | 15 |
+| (0, 0) | 0 | — | 16,777,215 | 0 |
+
+| Native LCD contents | First LCD | After swap | SHA-256 of little-endian RGB666 words |
+| --- | --- | --- | --- |
+| 2D grid | Upper | Lower | `54bb7f67e1c19c9c5e69cceca11e042cee15ce1a5eeccdaae9690ea03ced77ce` |
+| Composited scene | Lower | Upper | `409dae024543f0eb71d81cdcebd8b8cc401a913972c1d54059ba0d666c8ec5a4` |
+
+The test compares all 49,152 pixels in bank D with the first composited frame and then checks every raw 3D pixel after the LCD swap. The raw capture preserves transparent areas where the composite shows the 2D grid. The command exports `dist/geometry.png` and `dist/geometry-swapped.png`.
+
+**Accuracy limits** — These are model results. Rendering currently produces a full image at VBlank. It does not simulate the retail line cache, its underflow timing or antialiasing coverage. Exact scanline fill, interpolation precision, extreme W normalization, lighting, shadow masks, VRAM contention and the effect of FIFO stalls on other bus masters still need hardware comparison.
+
+## Milestone 7 verification
+
+### Browser sessions
+
+A candidate worker checks the header before reading the full card. It validates memory ranges and executes 1,120,380 ticks with neutral input. Only then does the player adopt the candidate, stop the old worker and present the new frame. A new load or eject terminates the pending worker. Later execution errors stop the current session and keep the last completed LCDs on screen. Reset repeats validation and direct boot with a fresh UTC clock seed. No BIOS, firmware, ROM or external worker script is embedded in the HTML.
+
+The player requests one fixed clock interval at a time. It samples held controls at dispatch and latches short presses and taps between requests. The pen always addresses the lower display. The worker returns copies of both RGB666 LCDs and the interleaved native signed stereo samples. The host expands six-bit channels to eight bits and schedules audio at its native rate. If the core is slow, emulation slows with it. Late animation callbacks never queue a burst of missed frames.
+
+Pause, a hidden document or an open dialog suspend new requests, stop queued audio and discard partial blocks. One outstanding request can finish silently. The displayed tick and images stay fixed while paused. Resuming resets the presentation deadline. A manual pause survives closing a dialog, returning to the tab or resetting the card. Page hiding, eject, a replacement card or a runtime fault releases live microphone access.
+
+[Offline Chrome checks](../tests/preview.mjs) compare every channel of both canvases with the Node core at the title, in play and after a stylus hit. They exercise gamepad Start, invalid headers, bad destinations, failed first frames, a later SWI failure, pausing, reset, cancellation and eject. The [audio checks](../tests/audioBrowser.mjs) verify the guest's left and right notes, queue limits, an empty queue during pause and after eject, and microphone shutdown when hidden at 44.1 and 48 kHz.
+
+### Replay and frame times
+
+The Milestone 7 baseline used Star Relay, code `ZRLE`, revision 0. Today `npm run replay` builds [revision 1](../tests/relay.mjs) with a persistent high score. The [two ARM programs](../tests/relayCode.mjs) copy the graphics into VRAM, use VBlank waits, read keys and calibrated SPI coordinates, share the hit count in RAM and play PSG notes on channel 8. The [runner](../scripts/replay.mjs) uses the NTR-001 direct-boot profile with RTC seed 946684800 and no live input. It repeats three rounds with 58 timestamped changes over 600 frames, then repeats the entire run on a fresh machine.
+
+Both runs reached tick 672,228,000 with 328,236 stereo pairs each. Every frame matched across both LCDs, native audio and machine state. The state fingerprint covers CPU fields, memory, device buffers, pending events, cache and clock state. It uses object identifiers for cycles and shared views. The immutable card is identified by its digest. This fingerprint compares two runs of one build. Milestone 8 also tests the separate state format.
+
+| Stream | SHA-256 of the 600 concatenated per-frame hexadecimal digests |
+| --- | --- |
+| Upper LCD | `8648ec30af37000854c9344aed1783ccbe4824e358f175ff24eb823f747ee994` |
+| Lower LCD | `cee5f33167bb6f9eabfbe1baa74702e424256df3f8a7e4f5e1a0cb25dc78a005` |
+| Stereo | `1d823735fbcbb06a14e6759765c053ca7383bac7b1eb76fe66c89233d3645291` |
+| Machine | `ac1b1db678cb3fee585fab6ab2fef0174b346ca883c8f7b5b7a99ad502a307ac` |
+
+On Linux with a Ryzen 7 260 and Node 22.22.1, the 1,200 calls to `Session.frame` took 2.09 ms median and 2.41 ms at the 95th percentile. The model budget is 16.72 ms. This includes the first frame of each run and excludes card loading, hashing, browser transfers and presentation. In a separate offline Chrome 159 check, 120 consecutive canvas updates averaged 60.0 per second with a 16.6 ms median interval and 17.8 ms at the 95th percentile. Star Relay waits for interrupts between short bursts of work. CPU-heavy retail code can run much slower.
+
+### Retail startup limits
+
+The [bus](../src/bus.ts) supplies protected ARM7 BIOS reads during direct boot, handles cacheable empty Slot-2 probes, accepts writes over the display register gaps during bulk clears and returns zero on enhanced-mode probes. [Power and wireless control](../src/peripherals.ts) covers WIFIWAITCNT and just the transmit request set, reset and read latches. No radio or peer is present. See the BIOSPROT, ARM9 I/O, POWCNT2 and W_TXREQ sections of [GBATEK](https://fabiensanglard.net/another_world_polygons_GBA/gbatech.html). These are model choices pending physical verification.
+
+- `npm run boot -- --library roms --ticks 16805700` ran 28 local cards. Seventeen reached the 15-frame budget. Eleven stopped on an unsupported Slot-1 save SPI transfer. Reaching the budget alone does not verify gameplay.
+- Offline Chrome showed distinct images on both LCDs in Heroes of Mana (`AHEE`, revision 0). A headless direct boot with no input completed 600 frames in about 115 seconds. With the recorded inputs, the same revision reached save SPI on frame 281 at tick 314,071,980. Advance Wars Dual Strike (`AWRE`, revision 0) stopped in Chrome at tick 15,487,565 on the same device.
+- `npm run replay -- --card roms/example.nds` applies the same timestamps to a chosen local card. The local report records title, code, revision, card digest, board, boot path and clock seed separately from the first unsupported operation or the first differing channel, tick and frame. Local images and reports remain ignored.
+
+## Milestone 8 verification
+
+### Cartridge saves
+
+The [backup device](../src/backup.ts) uses the [Slot-1 controller](../src/slot1.ts) at `0x040001A0` and `0x040001A2`. The CPU selected by EXMEMCNT can clock a byte in 128, 256, 512 or 1,024 model ticks. Holding chip select keeps the command open. Releasing it queues an authorized page write or erase. Status polling exposes the busy interval. Only the completed operation updates the raw bytes sent to the browser.
+
+| Device | Raw file size | Addressing |
+| --- | --- | --- |
+| Small EEPROM | 512 B | One byte plus a high bit in the opcode |
+| EEPROM | 8 or 64 KiB | Two bytes, with 32 or 128 bytes per page |
+| Serial flash | 256, 512 or 1,024 KiB | Three bytes, with 256 bytes per page |
+
+The register and command model follows the cartridge backup and serial flash sections of [GBATEK](https://fabiensanglard.net/another_world_polygons_GBA/gbatech.html). The header lacks a save-size field. For the sampled three-letter product families, we checked capacities against the [melonDS card list](https://github.com/melonDS-emu/melonDS/blob/master/src/ROMList.cpp) and [device sizes](https://github.com/melonDS-emu/melonDS/blob/master/src/NDSCart/CartRetail.cpp). The fourth letter and the rest of the program still contribute to the storage identity. For an unlisted family, reads return `0xFF` until the user imports a supported raw file. Other sizes, NAND, special peripherals and emulator-specific file trailers are unsupported.
+
+[Device tests](../tests/backup.test.mjs) cover page wrapping, write enable, protection, flash ID, programming, rewriting, fast reads, erasure, bus ownership and completion. Program and erase latencies are provisional. The firmware uses a separate scratch flash that resets on restart. The ARM7 [sound services](../src/services.ts) for SWIs 1A–1C approximate the sine, pitch and volume tables using the input domains in [libnds](https://github.com/devkitPro/libnds/blob/master/include/nds/bios.h). These results await physical hardware comparisons.
+
+### Storage and recovery
+
+[Card identity](../src/state.ts) uses SHA-256 over the card bytes. An NTR image can omit uniform zero or `0xFF` padding beyond the declared used length when that length covers the header and both programs. Enhanced images and nonuniform tails retain every byte. The [browser store](../src/storage.ts) keys cartridge saves and nine numbered slots by this digest. The quick state stays in memory. If IndexedDB is unavailable at load, the page keeps a temporary copy and shows a warning.
+
+The worker reports a changed chip at a completed frame boundary. The host serializes writes and checks the previous record and its digest within the transaction. A failed or conflicting write leaves the stored record intact. An explicit import checks the size and requests confirmation. It offers the previous bytes as a download, attempts a fresh boot, then commits the previous record as a backup and the candidate as the current save in one transaction. The live session changes only after success. Raw files carry no trustworthy game identity.
+
+State format `NDSS` version 1 records byte order, chip size, metadata length, card and layout digests, numeric fields, variable-length data, backing buffers and a SHA-256 trailer. Each backing store appears once. The worker recreates host callbacks and VRAM windows on a fresh direct-boot session. The card payload, audio output queue and live microphone stream stay outside the snapshot. A mismatched card, version, layout or checksum fails before replacing the live machine. When restored cartridge bytes differ from stored progress, subsequent writes stay isolated until reset or explicit import. Exporting the restored bytes remains available.
+
+- [State tests](../tests/state.test.mjs) cover DMA between a read and a write, calibrated input, the clock, an EEPROM commit, VRAM routing and a shared triangle strip.
+- [Offline Chrome tests](../tests/progressBrowser.mjs) score a hit in Star Relay revision 1, export all 8,192 EEPROM bytes, import into a clean browser profile, reload and check both the bytes and the visible best score. They also exercise cancellation, wrong sizes, a transaction abort, a stale tab, blocked storage, occupied slots, quick-state lifetime, cross-card isolation and rollback protection.
+- The [replay](../scripts/replay.mjs) compares two fresh 600-frame runs and then snapshots the first guest write at tick 7,541,251 with a byte still shifting on AUXSPI. The restored machine matches the uninterrupted run on both screens, stereo samples and internal state for another 600 frames. The saved score reaches eight.
+
+### Retail startup after Milestone 8
+
+`npm run boot -- --library roms --ticks 16805700` reached the 15-frame checkpoint on all 28 local commercial cards, including the 11 previous save-interface stops. Longer direct-boot probes pulsed Start for one frame every 90 frames starting at frame 71. The table describes observed screens only. No commercial gameplay or sustained real-time speed is certified.
+
+| Local card | Observation |
+| --- | --- |
+| Advance Wars — Days of Ruin (`YW2E`) | Title screen at frame 315 and Chapter 01 at frame 720 |
+| Advance Wars — Dual Strike (`AWRE`) | Nintendo and Intelligent Systems credits at frame 600 |
+| Grand Theft Auto — Chinatown Wars (`YGXE`) | Both screens were black at frame 600. The auto-save question appeared by frame 1,200. |
+| Guitar Hero — On Tour (`YGHE`) and Modern Hits (`C6QE`) | Both requested the Guitar Grip by frame 315. The current Slot-2 socket is empty. |
+
+Additional local probes restored Days of Ruin and Chinatown Wars at frame 315. Both resumed with matching LCD and audio output for 15 frames and identical state at frame 330. These probes kept private card and save data out of the build.
+
+## Milestone 9 verification
+
+### Processor and display costs
+
+A Node CPU profile of Days of Ruin startup put repeated MPU size calculations first. The [ARM9 control unit](../src/cp15.ts) now uses a 32-entry size table. Consecutive fetches in the same 32-byte line can reuse a live view. Changing privilege, changing mappings or performing CP15 maintenance forces a fresh lookup. Cache misses still use the shared bus. The [scanline renderer](../src/engine2d.ts) evaluates background parameters once per row and combines aligned pens into tile reads. Palette and VRAM edits remain visible on the next row.
+
+The [scheduler](../src/machine.ts) can run one active CPU up to the next device or input deadline when its peer is halted and no DMA owns the bus. If a loop returns to the same PC with identical registers and CPSR, only whole repetitions before that deadline are eligible for skipping. The scheduler rejects a repeated path after visible memory changes, main RAM grants, cache fills, exceptions or bank changes. One private DTCM word may be reused during the loop if the original value is restored before the comparison. Only side-effect-free status ports can be polled inside the interval. The last partial iteration runs normally. Tracing and stepping retain individual accesses. [Scheduler tests](../tests/scheduler.test.mjs) compare complete snapshots at deliberately misaligned ticks.
+
+In the [player](../src/player.ts), a worker that finishes a frame late can start the next one without waiting for a display refresh. The player keeps one request in flight, bounds accumulated delay and never shortens the emulated frame. The [audio queue](../src/audio.ts) discards already finished nodes before checking the queue cap. Card identification uses native SHA-256 when available, with the same normalized input and portable fallback as before.
+
+### Offline browser performance
+
+These measurements used Linux, a Ryzen 7 260 and headless Chrome 159.0.8154.58. The [benchmark](../scripts/benchmark.mjs) opened each portable build in a new offline profile with neutral controls and no existing saves. It observed frame delivery to the page. Each row measures frames 1–120, giving 119 intervals. The first frame latency is separate. A gap counts a scheduled start more than 0.1 ms after the previous buffer's end. There were 128 submitted blocks per run. The test cannot establish how sound reached a physical speaker.
+
+| Card and revision | FPS, M8 → M9 | Median ms, M8 → M9 | p95 ms, M8 → M9 | Gaps, M8 → M9 | First frame ms, M8 → M9 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Days of Ruin · YW2E 0 | 13.46 → 53.74 | 33.4 → 16.7 | 168.3 → 29.4 | 65 → 11 | 763 → 527 |
+| Dual Strike · AWRE 0 | 16.16 → 50.80 | 50.4 → 17.0 | 164.4 → 39.7 | 119 → 17 | 672 → 468 |
+| Chinatown Wars · YGXE 0 | 24.70 → 54.47 | 19.0 → 16.9 | 182.9 → 28.4 | 33 → 6 | 1,036 → 492 |
+| Star Relay · ZRLE 1 | 59.60 → 59.80 | 16.7 → 16.8 | 18.9 → 18.3 | 3 → 1 | 55 → 48 |
+
+For frames 301–420, Days of Ruin delivered 54.15 FPS with 8 gaps, Dual Strike 59.71 FPS with 0 gaps and Chinatown Wars 59.88 FPS with 6 gaps. These short samples vary across runs. The [startup screens](#retail-startup-after-milestone-8) were also reproduced with the separate Start sequence, including both Guitar Grip requests. Performance in later levels remains unmeasured.
+
+```sh
+npm run benchmark
+node scripts/benchmark.mjs --frames 120 roms/example.nds
+node scripts/benchmark.mjs --skip 300 --frames 120 roms/example.nds
+node scripts/benchmark.mjs --html local/previous.html --frames 120 roms/example.nds
+```
+
+The local before-and-after comparison used 28 commercial cards plus Star Relay revision 0. Each ran for 15 frames except YW2E and AWRE (60 each) and YGXE (120). Both LCD buffers and the native stereo output matched byte for byte on all 630 frames. All 29 final snapshots matched. Loading each of the three longer runs' Milestone 8 snapshots into the new build and advancing one more frame produced the same state as continued execution. Snapshot format version 1 remains unchanged.
+
+### Cutscene and title checks
+
+The original startup figures above stop before the demanding scenes. For this follow-up, each offline Chrome 159 worker restored the same local scene as its counterpart. After 36 warm-up frames the page recorded 240 frames and 256 Web Audio blocks with neutral input. Results describe this machine and these excerpts. An audio gap means a scheduling gap longer than 0.1 ms. It does not measure physical speaker output or how natural the extended audio sounds.
+
+| Card and scene | Restored frame | FPS before → after | p95 ms before → after | Gaps before → after |
+| --- | ---: | ---: | ---: | ---: |
+| Castlevania — Dawn of Sorrow · ACVE title | 600 | 59.83 → 59.85 | 18.6 → 19.0 | 1 → 0 |
+| Chinatown Wars · YGXE plane sequence | 2640 | 29.45 → 48.50 | 44.0 → 36.5 | 123 → 2 |
+| Final Fantasy III · AFFE opening | 840 | 36.19 → 58.19 | 52.8 → 32.3 | 70 → 0 |
+| Heroes of Mana · AHEE opening | 300 | 21.93 → 43.94 | 49.3 → 32.7 | 224 → 1 |
+
+The final run recorded no queue resets. Heroes of Mana required extensions on 57 of the 256 blocks, Chinatown Wars on 43 and Final Fantasy III on 16. Castlevania used the original PCM throughout the measured title sequence.
+
+The Castlevania timing comparison starts with a corrected palette in both builds. A separate cold boot reproduced the broken title and signature controls. The former wait shortcut consumed VBlank before the game's interrupt handler could upload the texture palette. Both screens rendered correctly after the interrupt fix. Reset a session restored from a broken state to rerun the upload.
+
+[ARM9 execution](../src/arm.ts) reads straight runs of live instructions from ITCM within a verified 512-byte block. Branches, shared bus grants, I/O and device deadlines return control to the scheduler. [CP15](../src/cp15.ts) keys local reads by privilege and invalidates cached mappings on control writes. The scheduler also batches dual-CPU work and DMA beats while maintaining issue order.
+
+The [3D renderer](../src/renderer.ts) clips each scanline against three integer edge inequalities, rejects hidden surfaces before shading where depth rules permit, and caches decoded texels for one draw. An unchanged display list can reuse its pixels until the mode, render registers, texture mappings or palette data change. Scratch data stays out of save states. No card names, scene-specific paths, game files or captured states are required by the emulator.
+
+### Homebrew and hardware comparison
+
+The optional [Rockwrestler runner](../scripts/rockwrestler.mjs) checks the digest of a locally supplied [Rockwrestler test card](https://github.com/RockPolish/rockwrestler/blob/master/rockwrestler.nds), selects each menu row, checks the ARM7 ready light and compares the result screen to a manually inspected OK image. Run `npm run rockwrestler -- roms/rockwrestler.nds`. All 23 menu tests passed, covering one ARMv4 group, eleven ARMv5 groups, three IPC groups, five math groups and three memory groups. The [test author](https://github.com/RockPolish/rockwrestler#the-tests) describes what each checks. The math tests establish result values only. No external test card is included.
+
+A published [single-console measurement](https://retroisle.com/others/nintendods/Technical/Firmware/video.php) agrees with the [video model](../src/video.ts) on 355 dots per line, 263 lines, 2,130 base clocks per line and 560,190 per frame. Its reported 264-dot HBlank-low interval corresponds to 1,584 base clocks. The model uses the separate DISPSTAT observations of 1,606 for ARM9 and 1,613 for ARM7 in [GBATEK](https://pcy.be/tmp/img/gbatek.pdf#page=146). The [LCD tests](../tests/video.test.mjs) exercise those distinct edges. An independent hardware trace is still needed to resolve the discrepancy. There was no attached DS, gamepad or physical touchscreen here. Chrome's simulated controllers and touch gestures passed.
+
+### Reproducible local build
+
+The candidate source files were exported through a temporary Git index into an empty directory, excluding local media, saves, dependencies and generated output. With Node 22.22.1 and npm 9.2.0, the working directory and the clean export produced identical HTML. The clean installation used the offline package cache. A fresh environment can use the registry with the same lockfile.
+
+```sh
+npm ci
+npm run verify
+sha256sum dist/ts-NDS.html dist/app/index.html
+```
+
+The initial Milestone 9 build at both HTML paths contained **226,512 bytes** with SHA-256 `e3b5af596b2202e1013d839a5b7aa261a8cf6d026bffad911da9bcc19923ddbf`. Verification passed 203 tests, two 600-frame replays, a 600-frame mid-transfer restore and offline Chrome checks at 44.1 and 48 kHz. The [offline checks](../tests/preview.mjs) compare the embedded font, license and standby WebP against the checked-in files. The build has no dependency on local cards. No public download was produced or checked.
+
+After the cutscene and interrupt changes, `npm run verify` passed 211 tests, the two 600-frame replays, the 600-frame restore during a cartridge write and the offline browser checks. The rebuilt files at both paths contained **231,287 bytes** with SHA-256 `953d86743c89009f4c413a39ea4629ec83f328304299026afb63192915d19fe5`.
+
 ## Standby artwork verification
 
 The [master PNG](../assets/standby.png) combines the original native canvas pixels without the shell, separator, prompt or display filters. Both 256 × 192 halves of the PNG and the initial lossless WebP matched the original rendered canvases in offline Chrome. The [optional export](../scripts/build-art.mjs) checks size and decoded pixels before replacing the WebP.
@@ -284,4 +475,4 @@ Node 22.22.1 and Chrome 159.0.8154.58 on Linux, Milestone 0.
 - `npm run inspect -- roms` accepted all 28 local NTR headers. Only the first 512 bytes and file length were inspected. No commercial program ran. Local media is optional and excluded from the repository.
 - Render the [system diagram](../assets/nds-architecture.svg) at README width. Check labels against their card boundaries, confirm local links and keep the editable SVG outside the HTML payload.
 
-The preview does not run commercial games or boot firmware. The tests simulate browser gamepads and issue a Web Audio playback request. Physical input, audible output and real DS measurements remain open.
+The Milestone 0 preview did not execute cards. [Milestone 7](#milestone-7-verification) adds browser direct boot. Firmware reset remains a separate headless option.

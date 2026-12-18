@@ -54,6 +54,7 @@ export class Dma {
     private src = 0;
     private dst = 0;
     private remaining = 0;
+    private burst = 0;
     data: number | undefined;
 
     constructor(private readonly cpu: CpuId, readonly index: number) {}
@@ -63,7 +64,7 @@ export class Dma {
     private get countMask() { return this.cpu === 9 ? 0x1fffff : this.index === 3 ? 0xffff : 0x3fff; }
     private get trigger() { return (this.control >>> (this.cpu === 9 ? 27 : 28)) & (this.cpu === 9 ? 7 : 3); }
     get width(): Width { return this.control & (1 << 26) ? 32 : 16; }
-    get active() { return this.remaining > 0; }
+    get active() { return this.remaining > 0 && (this.trigger !== 7 || this.burst > 0); }
     get address() { return (this.data === undefined ? this.src : this.dst) & -(this.width / 8); }
 
     read(register: number) {
@@ -90,7 +91,10 @@ export class Dma {
 
     start(event: number) {
         if (this.active || !(this.control >>> 31) || this.trigger !== event) return;
-        this.remaining = (this.control & this.countMask) || (this.countMask + 1);
+        // Geometry requests are bursts of up to 112 words. Keep the
+        // transfer count and both pointers during the gap between bursts.
+        if (event === 7) this.burst = 112;
+        if (!this.remaining) this.remaining = (this.control & this.countMask) || (this.countMask + 1);
     }
 
     stop(event: number) {
@@ -102,6 +106,7 @@ export class Dma {
         const bytes = this.width / 8, dstMode = (this.control >>> 21) & 3, srcMode = (this.control >>> 23) & 3;
         this.src = (this.src + (srcMode === 2 ? 0 : srcMode === 1 ? -bytes : bytes)) & this.srcMask;
         this.dst = (this.dst + (dstMode === 2 ? 0 : dstMode === 1 ? -bytes : bytes)) & this.dstMask;
+        if (this.trigger === 7) this.burst--;
         if (--this.remaining) return false;
         if (this.trigger && (this.control & (1 << 25))) {
             if (dstMode === 3) this.dst = this.destination;
@@ -117,6 +122,8 @@ export class CpuIo {
     flags = 0;
     halted = false;
     waitMask = 0;
+    geometryRequest = false;
+    geometryIrq = false;
     readonly dma: Dma[];
     readonly timers = [new Timer(), new Timer(), new Timer(), new Timer()];
     readonly fill = new Uint32Array(4);
@@ -127,14 +134,14 @@ export class CpuIo {
     }
 
     get irq() { return !!(this.ime && (this.ie & this.flags)); }
-    get wake() {
-        if (this.waitMask) return !!(this.ie & this.flags & this.waitMask);
-        return this.id === 9 ? this.irq : !!(this.ie & this.flags);
-    }
+    get wake() { return this.id === 9 ? this.irq : !!(this.ie & this.flags); }
     raise(bit: number) { this.flags |= 1 << bit; }
 
     get activeDma() {
-        for (const channel of this.dma) if (channel.active) return channel;
+        for (const channel of this.dma) {
+            if (this.geometryRequest && !channel.active) channel.start(7);
+            if (channel.active) return channel;
+        }
         return undefined;
     }
 
@@ -185,6 +192,7 @@ export class CpuIo {
                 return this.ie;
             case 0x214:
                 if (value !== undefined) this.flags &= ~merge(0, offset, width, value);
+                if (this.geometryIrq) this.raise(21);
                 return this.flags;
         }
         throw new Error("Unmapped ARM" + this.id + " I/O offset 0x" + offset.toString(16));

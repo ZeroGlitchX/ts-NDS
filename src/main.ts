@@ -1,38 +1,14 @@
 import { setupAudio } from "./audioControls.js";
 import { element, load, save } from "./dom.js";
-import { headerSize, inspectCard } from "./card.js";
+import { setupPlayer } from "./player.js";
 import { setupInput } from "./input.js";
 import { extKeyInput, keyInput, type Point } from "./inputState.js";
 import { setupStylus } from "./stylus.js";
 import standby from "../assets/standby.webp";
 
 const consoleBody = document.querySelector<HTMLElement>(".handheld")!;
+const top = element<HTMLCanvasElement>("top");
 const bottom = element<HTMLCanvasElement>("bottom");
-
-// Expose the input samples for the preview's register monitor, independent of rendering.
-let keys = 0, pen: Point | undefined;
-function sample() {
-    consoleBody.dataset.keyinput = keyInput(keys).toString(16);
-    consoleBody.dataset.extkeyin = extKeyInput(keys, pen, false).toString(16);
-}
-sample();
-setupInput(held => { keys = held; sample(); });
-
-// Embed the same WebP in both builds so file:// canvases permit pixel reads.
-const art = new Image();
-art.onload = () => {
-    const top = element<HTMLCanvasElement>("top");
-    if (art.naturalWidth !== top.width || art.naturalHeight !== top.height + bottom.height) {
-        report("Standby artwork must be 256 × 384 pixels.");
-        return;
-    }
-    top.getContext("2d")!.drawImage(art, 0, 0);
-    bottom.getContext("2d")!.drawImage(art, 0, -top.height);
-    // Capture the Clear button’s baseline only after the artwork loads.
-    setupStylus(bottom, point => { pen = point; sample(); });
-};
-art.onerror = () => report("Unable to load standby artwork.");
-art.src = standby;
 
 const theme = element("theme-toggle");
 function setTheme(dark: boolean) {
@@ -64,58 +40,44 @@ function report(message = "") {
     error.hidden = !message;
 }
 
-setupAudio(report);
+const art = new Image();
+const labels = [top.ariaLabel, bottom.ariaLabel];
+let ready = false, playing = false;
+let keys = 0, pen: Point | undefined;
 
-const picker = element<HTMLInputElement>("rom-file");
-const eject = element("eject");
-const title = element("info-title");
-const metadata = element("metadata");
-const status = element("info-status");
-let request = 0;
-
-async function preview(file: File) {
-    const id = ++request;
-    try {
-        if (!/\.nds$/i.test(file.name)) throw new Error("Choose an uncompressed .nds file.");
-        const bytes = new Uint8Array(await file.slice(0, headerSize).arrayBuffer());
-        if (request !== id) return;
-        const card = inspectCard(bytes, file.size);
-        title.textContent = card.title || file.name;
-        title.title = file.name;
-        metadata.textContent = [card.code, card.enhanced ? "DS mode" : "DS",
-            (file.size / 1048576).toLocaleString("en", { maximumFractionDigits: 2 }) + " MiB"].filter(Boolean).join(" · ");
-        status.hidden = eject.hidden = false;
-        element("rom-info").dataset.state = "selected";
-        bottom.focus({ preventScroll: true });
-        report();
-    } catch (cause) {
-        if (id === request) report(cause instanceof Error ? cause.message : "Could not read this file.");
-    }
+function restore() {
+    if (!ready || playing) return;
+    top.getContext("2d")!.drawImage(art, 0, 0);
+    bottom.getContext("2d")!.drawImage(art, 0, -top.height);
 }
 
-element("load-rom").onclick = () => picker.click();
-picker.onchange = () => {
-    if (picker.files?.[0]) void preview(picker.files[0]);
-    picker.value = "";
+const stylus = setupStylus(bottom, point => { pen = point; sample(); }, restore);
+const send = setupPlayer(top, bottom, setupAudio(report), active => {
+    playing = active;
+    stylus(active);
+    top.ariaLabel = active ? "Upper DS screen" : labels[0];
+    bottom.ariaLabel = active ? "Lower DS touch screen" : labels[1];
+    restore();
+}, report);
+
+function sample() {
+    consoleBody.dataset.keyinput = keyInput(keys).toString(16);
+    consoleBody.dataset.extkeyin = extKeyInput(keys, pen, false).toString(16);
+    send(keys, pen);
+}
+sample();
+setupInput(held => { keys = held; sample(); });
+
+art.onload = () => {
+    if (art.naturalWidth !== top.width || art.naturalHeight !== top.height + bottom.height) {
+        report("Standby artwork must be 256 × 384 pixels.");
+        return;
+    }
+    ready = true;
+    restore();
 };
-eject.onclick = () => {
-    request++;
-    title.textContent = "No game card";
-    title.title = "";
-    metadata.textContent = "Preview a local .nds file";
-    status.hidden = eject.hidden = true;
-    delete element("rom-info").dataset.state;
-    report();
-    element("load-rom").focus();
-};
-window.addEventListener("dragover", e => e.preventDefault());
-window.addEventListener("drop", event => {
-    event.preventDefault();
-    if (document.querySelector("dialog[open]")) return;
-    const files = event.dataTransfer?.files;
-    if (files?.length === 1) void preview(files[0]);
-    else { request++; report("Drop one .nds file at a time."); }
-});
+art.onerror = () => report("Unable to load standby artwork.");
+art.src = standby;
 
 const help = element<HTMLDialogElement>("help");
 element("key-guide").append(...Array.from(document.querySelectorAll(".keyboard dl > div"), row => row.cloneNode(true)));
