@@ -1,8 +1,8 @@
 # ts-NDS · Nintendo DS
 
-**Milestone 3 · Two native images** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core runs generated ARM and Thumb programs on two processors. It renders two native displays and traces shared memory, messages, DMA and interrupt entry. The browser still previews the console, stylus, controllers and card headers. **This build does not run games yet.**
+**Milestone 4 · Card boot and stylus** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core boots a generated two-processor card, reads data through Slot-1 DMA and draws calibrated pen taps on the lower LCD. The browser still previews the console, stylus, controllers and card headers. **Browser gameplay is planned for Milestone 7.**
 
-[Controls](#try-the-controls) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
+[Controls](#try-the-controls) · [Boot test](#check-card-boot-and-touch) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
 
 ![Silver upright ts-NDS with a continuous mountain and lake scene on two screens, front L and R buttons and a side panel](docs/console.jpg)
 
@@ -51,6 +51,19 @@ Run `npm run video` to generate a sunset on one LCD and a tiled wave pattern on 
 
 The [two-screen experiment](docs/TECHNICAL.md#two-screen-experiment) compares both images and checks the captured pixels after remapping video memory. It runs in Node with generated data and leaves the browser standby artwork alone.
 
+## Check card boot and touch
+
+Run `npm run boot` in Node. The generated card reads two sectors, then plots the four corners and center of the lower LCD. It swaps display engines and repeats the taps in different colors. The command replays the same inputs, checks both screens and verifies sleep and wake. It needs no game or firmware files.
+
+To trace early startup with local media, choose a card or a directory of raw `.nds` files. These read-only checks stop at the tick budget or the first unsupported operation on each card. Reaching the budget alone says nothing about gameplay.
+
+```sh
+npm run boot -- --card roms/example.nds --ticks 100000
+npm run boot -- --library roms --ticks 1120380
+```
+
+See [boot profiles and limits](docs/TECHNICAL.md#milestone-4-verification) for the optional local BIOS and firmware paths, the supported services and the test results.
+
 ## Try the controls
 
 Draw over the lake with a mouse, pen or finger. The stylus readout shows the last pixel touched, from (0, 0) to (255, 191). **Clear** restores the lake. Hold a button while drawing or slide across the D-pad for diagonal input. **Test** plays a short left-to-right browser chime. Pixel, Smooth and LCD affect both screens.
@@ -67,9 +80,9 @@ Press a button on the controller, then open **Gamepad → Set up**. Use automati
 
 ## Inside ts-NDS
 
-![The ARM9 and ARM7 test programs share main memory and use two directional IPC queues. The current preview inspects cards, samples controls and provides two browser canvases and a sound test.](assets/nds-architecture.svg)
+![ARM9 reads the card through DMA. ARM7 samples the pen through SPI and sends coordinates to ARM9 over IPC. The current preview inspects cards, samples controls and provides two browser canvases and a sound test.](assets/nds-architecture.svg)
 
-The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [headless machine](docs/TECHNICAL.md#processors-and-memory) models the two ARM versions, banked registers, ARM9 caches and protection, and separate timers, interrupts and DMA channels. The [video model](docs/TECHNICAL.md#milestone-3-verification) adds nine VRAM banks, two 2D engines, display capture and LCD interrupts. The diagram also shows planned hardware.
+The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [headless machine](docs/TECHNICAL.md#processors-and-memory) models the two ARM versions, banked registers, ARM9 caches and protection, and separate timers, interrupts and DMA channels. The [video model](docs/TECHNICAL.md#milestone-3-verification) adds nine VRAM banks, two 2D engines, display capture and LCD interrupts. The [card interface](src/slot1.ts) delivers one word per data-ready event. [ARM7 peripherals](src/peripherals.ts) track the pen, buttons, lid, power and real-time clock. The diagram also shows planned hardware.
 
 ## Save progress
 
@@ -80,10 +93,11 @@ Today the browser remembers theme, display, volume, mute and controller settings
 | Command | What it checks |
 | --- | --- |
 | `npm run typecheck` | Strict browser build and a separate check without DOM types for the machine, header parser and input logic |
-| `npm test` | Build, CPU, IPC, timing, dual displays, card headers, input and gamepad profiles |
+| `npm test` | Build, CPU, IPC, timing, dual displays, card reads, boot, SPI, clock, input and gamepad profiles |
 | `npm run trace` | Dual-program exchange and expected timeout with the sender disabled |
 | `npm run timing` | Shared RAM arbitration, IRQ delivery and DMA event order |
 | `npm run video` | Two native PNG pairs, screen hashes, HBlank transfers and capture readback |
+| `npm run boot` | Generated card reads, calibrated taps, LCD swap and lid replay |
 | `npm run test:browser` | Both entry points offline using Playwright and installed Google Chrome |
 | `npm run verify` | Type checks, build, unit tests including the exchange and timing probes, then offline browser checks |
 | `npm run inspect -- path/to/library` | Optional read-only check of a file or a directory of local cards. Defaults to `roms/`. |

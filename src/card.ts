@@ -1,8 +1,7 @@
 // DS Cartridge Header, GBATEK. Preview only needs the first 512 bytes.
 export const headerSize = 0x200;
 
-export function crc16(data: Uint8Array) {
-    let crc = 0xffff;
+export function crc16(data: Uint8Array, crc = 0xffff) {
     for (const value of data) {
         crc ^= value;
         for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (crc & 1 ? 0xa001 : 0);

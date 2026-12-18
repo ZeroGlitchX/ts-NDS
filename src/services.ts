@@ -1,0 +1,97 @@
+import type { Arm } from "./arm.js";
+import { crc16 } from "./card.js";
+
+// Small direct-boot BIOS substitutes. Raw instruction probes and BIOS reset
+// still vector through the ARM exception path. Return additional CPU cycles.
+export function service(cpu: Arm, number: number) {
+    const { bus, r, id } = cpu;
+    const io = bus.io[id];
+    switch (number) {
+        case 3: { // WaitByLoop
+            const loops = Math.max(1, r[0] | 0);
+            r[0] = 0;
+            return loops * 4;
+        }
+        case 4: case 5: { // IntrWait / VBlankIntrWait, polling profile
+            const flags = number === 5 ? 1 : r[1];
+            if (number === 5 || r[0]) io.flags &= ~flags;
+            io.waitMask = flags;
+            io.halted = true;
+            return 0;
+        }
+        case 6:
+            io.halted = true;
+            return 0;
+        case 7:
+            if (id !== 7) break;
+            bus.peripherals.enterSleep();
+            return 0;
+        case 9: { // Div
+            const a = r[0] | 0, b = r[1] | 0;
+            if (!b) throw new Error("BIOS Div by zero");
+            r[0] = Math.trunc(a / b);
+            r[1] = a % b;
+            r[3] = Math.abs(r[0] | 0);
+            return 0;
+        }
+        case 11: case 12: { // CpuSet / CpuFastSet
+            const bytes = number === 12 || r[2] & 0x04000000 ? 4 : 2;
+            const width = bytes === 4 ? 32 : 16, count = r[2] & 0x1fffff;
+            const fill = r[2] & 0x01000000;
+            let src = (r[0] & -bytes) >>> 0, dst = (r[1] & -bytes) >>> 0, data = 0;
+            for (let i = 0; i < count; i++) {
+                if (!fill || !i) data = bus.read(cpu, src, width);
+                bus.write(cpu, dst, width, data);
+                if (!fill) src += bytes;
+                dst += bytes;
+            }
+            return count;
+        }
+        case 13:
+            r[0] = Math.floor(Math.sqrt(r[0]));
+            return 0;
+        case 14: {
+            const n = r[2];
+            if ((r[1] | n) & 1 || n > 0x400000) throw new Error("Invalid BIOS GetCRC16 range");
+            const bytes = new Uint8Array(n);
+            for (let i = 0; i < n; i += 2) {
+                const word = bus.read(cpu, r[1] + i, 16);
+                bytes[i] = word;
+                bytes[i + 1] = word >>> 8;
+            }
+            r[0] = crc16(bytes, r[0] & 0xffff);
+            if (n) r[3] = bytes[n - 2] | bytes[n - 1] << 8;
+            return n / 2;
+        }
+        case 15:
+            r[0] = 0;
+            return 0;
+    }
+    throw new Error("Unsupported direct-boot SWI 0x" + number.toString(16).padStart(2, "0"));
+}
+
+// Our own short ARM trampolines for the direct-boot profile. The CPU executes
+// each word, so stack accesses, guest handler fetches and IRQ return still
+// use the instruction decoder and the normal bus. No BIOS image is required.
+const save = 0xe92d500f; // stmdb sp!, {r0-r3, r12, lr}
+const dispatch = [
+    0xe1a0e00f, // mov lr, pc
+    0xe510f004, // ldr pc, [r0, #-4]
+    0xe8bd500f, // ldmia sp!, {r0-r3, r12, lr}
+    0xe25ef004  // subs pc, lr, #4
+];
+const irq7 = [save, 0xe3a00301, ...dispatch]; // mov r0, #0x04000000
+const irq9 = [
+    save,
+    0xee190f11, // mrc p15, 0, r0, c9, c1, 0
+    0xe3c0003f, // bic r0, r0, #63
+    0xe2800901, // add r0, r0, #0x4000
+    ...dispatch
+];
+
+export function irqInstruction(id: 7 | 9, pc: number) {
+    const offset = pc - (id === 9 ? 0xffff0000 : 0);
+    if (offset === 0x18) return 0xea000038; // branch to vector base + 0x100
+    if (offset >= 0x100 && offset < 0x120) return (id === 9 ? irq9 : irq7)[(offset - 0x100) / 4];
+    return undefined;
+}

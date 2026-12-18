@@ -1,3 +1,4 @@
+import { service } from "./services.js";
 import { busy, hex, type Bus } from "./bus.js";
 import { ArmState, I, T, C, N, Z, V, Q, irq, fiq, supervisor, undef, abort, multiplyCycles, ror } from "./armState.js";
 import { ProtectionFault } from "./cp15.js";
@@ -32,6 +33,7 @@ export class Arm extends ArmState {
     tick = 0;
     fiqLine = false;
     private pending = false;
+    private pendingBlock?: { base: number; address: number; index: number };
     private cycles = 0;
 
     constructor(id: CpuId, public pc: number, readonly bus: Bus) { super(id); }
@@ -58,7 +60,7 @@ export class Arm extends ArmState {
             } else if (!fetched && this.bus.io[this.id].irq && !(this.status & I)) {
                 target = this.exception(irq, 0x18, this.pc + 4);
             } else {
-                if (!fetched) this.opcode = this.bus.fetch(this, this.thumb ? 16 : 32);
+                if (!fetched) this.opcode = this.bus.fetch(this, this.thumb ? 16 : 32, this.mode === irq);
                 fetched = true;
                 this.registers[15] = this.pc + 2 * size;
                 target = this.thumb ? this.executeThumb(this.opcode) : this.executeArm(this.opcode);
@@ -69,7 +71,7 @@ export class Arm extends ArmState {
                 throw error;
             }
             if (!(error instanceof ProtectionFault)) {
-                const where = `ARM${this.id} tick ${this.tick} PC ${hex(this.pc)}`;
+                const where = `ARM${this.id} tick ${this.tick + this.bus.peripherals.slept} PC ${hex(this.pc)}`;
                 const op = fetched ? " opcode " + hex(this.opcode) : " fetch";
                 throw new Error(`${where}${op} — ${(error as Error).message}`, { cause: error });
             }
@@ -96,6 +98,11 @@ export class Arm extends ArmState {
     private restore() { this.setStatus(this.spsr); }
 
     private softwareInterrupt() {
+        if (this.bus.services) {
+            const number = this.thumb ? this.opcode & 255 : (this.opcode >>> 16) & 255;
+            this.internalCycle(service(this, number));
+            return undefined;
+        }
         return this.exception(supervisor, 8, this.pc + (this.thumb ? 2 : 4));
     }
 
@@ -206,7 +213,11 @@ export class Arm extends ArmState {
     }
 
     private block(list: number, rn: number, load: boolean, up: boolean, pre: boolean, writeback: boolean, s: boolean) {
-        const r = this.registers, base = r[rn];
+        // A hit on the first cache line can load rn before the next line
+        // stalls. Retain the address and resume at the first unfinished word.
+        const resume = this.pendingBlock;
+        this.pendingBlock = undefined;
+        const r = this.registers, base = resume?.base ?? r[rn];
         let count = 0;
         for (let bits = list; bits; bits &= bits - 1) count++;
         // Both adjust by 16 words for an empty list. Only ARM7 transfers PC.
@@ -214,24 +225,29 @@ export class Arm extends ArmState {
         const end = base + (up ? 4 : -4) * (count || 16);
         const returns = load && !!(list & 0x8000);
         const userBank = s && !returns;
-        let address = (up ? base : end) + (pre === up ? 4 : 0);
-        let sequential = false;
-        for (let i = 0; i < 16; i++) {
-            if (!(list & (1 << i))) continue;
-            if (load) {
-                const value = this.bus.read(this, (address & ~3) >>> 0, 32);
-                if (userBank) this.writeUser(i, value);
-                else r[i] = value;
-            } else {
-                let value = userBank ? this.readUser(i) : r[i];
-                if (this.id === 7) {
-                    if (i === 15) value = r[15] + (this.thumb ? 2 : 4);
-                    else if (i === rn && writeback && sequential) value = end;
+        let address = resume?.address ?? ((up ? base : end) + (pre === up ? 4 : 0));
+        let sequential = !!resume, i = resume?.index ?? 0;
+        try {
+            for (; i < 16; i++) {
+                if (!(list & (1 << i))) continue;
+                if (load) {
+                    const value = this.bus.read(this, (address & ~3) >>> 0, 32);
+                    if (userBank) this.writeUser(i, value);
+                    else r[i] = value;
+                } else {
+                    let value = userBank ? this.readUser(i) : r[i];
+                    if (this.id === 7) {
+                        if (i === 15) value = r[15] + (this.thumb ? 2 : 4);
+                        else if (i === rn && writeback && sequential) value = end;
+                    }
+                    this.bus.write(this, (address & ~3) >>> 0, 32, value);
                 }
-                this.bus.write(this, (address & ~3) >>> 0, 32, value);
+                sequential = true;
+                address += 4;
             }
-            sequential = true;
-            address += 4;
+        } catch (error) {
+            if (error === busy && sequential) this.pendingBlock = { base, address, index: i };
+            throw error;
         }
         const baseLoaded = load && (list & (1 << rn));
         if (writeback && (!baseLoaded || (this.id === 9 && (count === 1 || list >>> (rn + 1))))) r[rn] = end;

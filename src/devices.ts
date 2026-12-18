@@ -116,6 +116,7 @@ export class CpuIo {
     ie = 0;
     flags = 0;
     halted = false;
+    waitMask = 0;
     readonly dma: Dma[];
     readonly timers = [new Timer(), new Timer(), new Timer(), new Timer()];
     readonly fill = new Uint32Array(4);
@@ -126,7 +127,10 @@ export class CpuIo {
     }
 
     get irq() { return !!(this.ime && (this.ie & this.flags)); }
-    get wake() { return this.id === 9 ? this.irq : !!(this.ie & this.flags); }
+    get wake() {
+        if (this.waitMask) return !!(this.ie & this.flags & this.waitMask);
+        return this.id === 9 ? this.irq : !!(this.ie & this.flags);
+    }
     raise(bit: number) { this.flags |= 1 << bit; }
 
     get activeDma() {
@@ -182,11 +186,6 @@ export class CpuIo {
             case 0x214:
                 if (value !== undefined) this.flags &= ~merge(0, offset, width, value);
                 return this.flags;
-            case 0x300:
-                if (this.id === 7) {
-                    if (value !== undefined && (merge(0, offset, width, value) & 0xc000) === 0x8000) this.halted = true;
-                    return 0;
-                }
         }
         throw new Error("Unmapped ARM" + this.id + " I/O offset 0x" + offset.toString(16));
     }

@@ -1,3 +1,6 @@
+import { irqInstruction } from "./services.js";
+import { Slot1 } from "./slot1.js";
+import { Peripherals } from "./peripherals.js";
 import { Video } from "./video.js";
 import { Cp15 } from "./cp15.js";
 import { CpuIo, MathUnit, merge } from "./devices.js";
@@ -48,12 +51,36 @@ class Ram {
 // A losing master retries its pending access, without publishing any data.
 export const busy = Symbol("main RAM busy");
 
+export interface BootOptions {
+    firmware?: Uint8Array;
+    rtcSeconds?: number;
+    trace?: Trace;
+}
+
+export interface SystemImages extends BootOptions {
+    firmware: Uint8Array;
+    bios9: Uint8Array;
+    bios7: Uint8Array;
+}
+
 export class Bus {
     readonly io = {9: new CpuIo(9), 7: new CpuIo(7)};
     readonly ipc = new Ipc((id, bit) => this.io[id].raise(bit));
     readonly video = new Video(this.io);
+    readonly slot = new Slot1(this.io);
+    readonly peripherals: Peripherals;
+    private bios?: Record<CpuId, DataView>;
+    private headerBlock?: DataView;
+    private bios7Limit = 0;
+    services = false;
     readonly math = new MathUnit();
-    readonly cp15 = new Cp15(address => this.external(9, address), () => { this.io[9].halted = true; });
+    readonly cp15 = new Cp15(address => {
+        if (address >= 0xffff0000 && address < 0xffff1000) {
+            const rom = this.bios?.[9] ?? this.headerBlock;
+            if (rom) return rom;
+        }
+        return this.external(9, address);
+    }, () => { this.io[9].halted = true; });
     private readonly shared = new ArrayBuffer(32768);
     private readonly full = new DataView(this.shared);
     private readonly low = new DataView(this.shared, 0, 16384);
@@ -67,7 +94,22 @@ export class Bus {
     private readonly main = new Ram(0x02000000, 4 * 1024 * 1024);
     private readonly private7 = new Ram(0x03800000, 64 * 1024);
 
-    constructor(private readonly trace?: Trace) {}
+    constructor(private readonly trace?: Trace, options: BootOptions = {}) {
+        this.peripherals = new Peripherals(this.io, options.firmware, options.rtcSeconds);
+    }
+
+    resetEntry(image: Uint8Array, system: SystemImages) {
+        if (!system.firmware) throw new Error("Firmware reset requires a local firmware image");
+        if (system.bios9?.length !== 4096 || system.bios7?.length !== 16384) {
+            throw new Error("Expected 4 KiB ARM9 and 16 KiB ARM7 BIOS images");
+        }
+        this.bios = { 9: new DataView(new Uint8Array(system.bios9).buffer),
+                      7: new DataView(new Uint8Array(system.bios7).buffer) };
+        this.cp15.write(1, 0, 0, 0x2078);
+        this.wram = 0;
+        this.slot.insert(image);
+        return { arm9: 0xffff0000, arm7: 0 };
+    }
 
     private region(cpu: CpuId, address: number, length: number) {
         if (this.main.contains(address, length)) return this.main;
@@ -75,7 +117,7 @@ export class Bus {
         throw new Error(`ARM${cpu} unmapped RAM range at ${hex(address)} (${length} bytes)`);
     }
 
-    loadCard(image: Uint8Array) {
+    loadCard(image: Uint8Array, services = false) {
         const { arm9, arm7 } = inspectCard(image, image.byteLength);
         const validate = (cpu: CpuId, program: typeof arm9) => {
             const { address, entry, size, offset } = program;
@@ -85,6 +127,8 @@ export class Bus {
             if (entry < address || entry - address > size - 4) {
                 throw new Error(`ARM${cpu} entry ${hex(entry)} outside loaded program`);
             }
+            if (services && cpu === 7 && address >= 0x037f8000 && address < 0x03800000 &&
+                address + size <= 0x03810000 && this.wram === 3) return undefined;
             return this.region(cpu, address, size);
         };
 
@@ -93,16 +137,45 @@ export class Bus {
         if (nine === seven && arm9.address < arm7.address + arm7.size && arm7.address < arm9.address + arm9.size) {
             throw new Error("ARM9 and ARM7 load destinations overlap");
         }
-        nine.bytes.set(image.subarray(arm9.offset, arm9.offset + arm9.size), arm9.address - nine.base);
-        seven.bytes.set(image.subarray(arm7.offset, arm7.offset + arm7.size), arm7.address - seven.base);
+        if (services && [arm9, arm7].some(p => p.address < 0x02400000 && p.address + p.size > 0x023ff800)) {
+            throw new Error("Program overlaps direct-boot parameters");
+        }
+        this.slot.insert(image);
+        if (services) {
+            this.services = true;
+            // Startup checks compare the 156-byte header block against the
+            // corresponding read-only BIOS range. Source it from this card.
+            const block = new Uint8Array(4096);
+            block.set(image.subarray(0xc0, 0x15c), 0x20);
+            this.headerBlock = new DataView(block.buffer);
+            this.peripherals.post[9] = this.peripherals.post[7] = 1;
+            this.main.bytes.set(image.subarray(0, 512), 0x3ffe00);
+            this.main.bytes.set(this.peripherals.spi.firmware.settings, 0x3ffc80);
+            for (const base of [0x3ff800, 0x3ffc00]) {
+                this.main.view.setUint32(base, this.slot.chipId, true);
+                this.main.view.setUint32(base + 4, this.slot.chipId, true);
+                this.main.bytes.set(image.subarray(0x15e, 0x160), base + 8);
+                this.main.bytes.set(image.subarray(0x6c, 0x6e), base + 10);
+            }
+            this.main.view.setUint16(0x3ffc40, 1, true);
+        }
+        this.main.bytes.set(image.subarray(arm9.offset, arm9.offset + arm9.size), arm9.address - this.main.base);
+        const program = image.subarray(arm7.offset, arm7.offset + arm7.size);
+        if (seven) seven.bytes.set(program, arm7.address - seven.base);
+        else {
+            // The high shared-WRAM mirror can continue into ARM7's private RAM.
+            const sharedLength = this.private7.base - arm7.address;
+            new Uint8Array(this.shared).set(program.subarray(0, sharedLength), arm7.address & 0x7fff);
+            this.private7.bytes.set(program.subarray(sharedLength));
+        }
         return { arm9: arm9.entry, arm7: arm7.entry };
     }
 
     private record(cpu: Origin, kind: Transaction["kind"], address: number, width: Width, value: number) {
         this.trace?.({
-            tick: cpu.tick, cpu: cpu.id, pc: cpu.pc, opcode: kind === "fetch" ? value : cpu.opcode,
+            tick: cpu.tick + this.peripherals.slept, cpu: cpu.id, pc: cpu.pc, opcode: kind === "fetch" ? value : cpu.opcode,
             kind, address, width, value, from9: this.ipc.depth(9), from7: this.ipc.depth(7),
-            dma: cpu.dma, until: kind === "stall" ? this.release : undefined
+            dma: cpu.dma, until: kind === "stall" ? this.release + this.peripherals.slept : undefined
         });
     }
 
@@ -110,9 +183,17 @@ export class Bus {
         this.record(cpu, "exception", address, 32, status);
     }
 
-    get deadline() { return Math.min(this.video.deadline, this.math.deadline, this.io[9].deadline, this.io[7].deadline); }
+    get deadline() {
+        const ports = this.peripherals;
+        return Math.min(this.video.deadline, this.math.deadline, this.io[9].deadline, this.io[7].deadline,
+            this.slot.deadline, ports.spi.deadline, ports.rtc.deadline - ports.slept);
+    }
 
     advance(tick: number) {
+        const ports = this.peripherals;
+        if (tick >= ports.rtc.deadline - ports.slept) ports.rtc.advance(tick + ports.slept);
+        if (tick >= ports.spi.deadline) ports.spi.advance(tick);
+        if (tick >= this.slot.deadline) this.slot.advance(tick);
         if (tick >= this.video.deadline) this.video.advance(tick);
         if (tick >= this.math.deadline) this.math.advance(tick);
         if (tick >= this.io[9].deadline) this.io[9].advance(tick);
@@ -172,7 +253,18 @@ export class Bus {
         const offset = address - 0x04000000;
         const reg = offset & ~3, id = cpu.id;
         let word: number;
-        if (reg === 4 || (id === 9 && (reg <= 0x54 || reg === 0x64 || reg === 0x68 || reg === 0x6c ||
+        if ((reg === 0x4008 || (id === 7 && reg === 0x4700)) && value === undefined) {
+            // Enhanced cards probe SCFG_EXT and SNDEXCNT before selecting their original DS path.
+            word = 0;
+        } else if (reg === 0x130 || reg === 0x300 ||
+            (id === 7 && (reg === 0x134 || reg === 0x138 || reg === 0x1c0 || reg === 0x304))) {
+            word = this.peripherals.access(id, offset, width, cpu.tick, value);
+        } else if (reg === 0x204 || (reg >= 0x1a0 && reg <= 0x1ac) || reg === 0x100010) {
+            word = this.slot.access(id, offset, width, cpu.tick, value);
+        } else if (id === 7 && reg === 0x308) {
+            if (value !== undefined && !this.bios7Limit) this.bios7Limit = merge(0, offset, width, value) & 0x3ffe;
+            word = this.bios7Limit;
+        } else if (reg === 4 || (id === 9 && (reg <= 0x54 || reg === 0x64 || reg === 0x68 || reg === 0x6c ||
             reg === 0x304 || (reg >= 0x1000 && reg <= 0x1054 && reg !== 0x1004) || reg === 0x106c))) {
             word = this.video.access(id, offset, width, cpu.tick, value);
         } else if (id === 9 && reg >= 0x240 && reg <= 0x248) {
@@ -202,16 +294,41 @@ export class Bus {
         return (word >>> ((address & 3) * 8)) & (0xffffffff >>> (32 - width));
     }
 
-    fetch(cpu: Origin, width: Width = 32) {
+    fetch(cpu: Origin, width: Width = 32, irq = false) {
+        if (irq && this.services && width === 32) {
+            const word = irqInstruction(cpu.id, cpu.pc);
+            if (word !== undefined) {
+                this.record(cpu, "fetch", cpu.pc, width, word);
+                return word;
+            }
+        }
         return this.read(cpu, cpu.pc, width, true);
     }
 
     read(cpu: Origin, address: number, width: Width, fetch = false, user = false) {
         if (address & (width / 8 - 1)) throw new Error("Unaligned read at " + hex(address));
         const nine = cpu.id === 9 && cpu.dma === undefined;
+        if (nine && this.headerBlock && address >= 0xffff0000 && address < 0xffff1000 &&
+            (fetch || address < 0xffff0020 || address >= 0xffff00bc)) {
+            throw new Error("ARM9 unmapped direct-boot BIOS at " + hex(address));
+        }
         const local = nine ? this.cp15.map(address, fetch, false, user || !!cpu.userMode) : undefined;
         let value: number;
-        if (!local && !fetch && address >>> 24 === 4) value = this.mmio(cpu, address, width) >>> 0;
+        // The ARM9 DMA bus cannot see the CPU's ITCM mirrors. Model an
+        // undriven read as zero and discard writes, including dummy transfers.
+        if (cpu.id === 9 && cpu.dma !== undefined && address < 0x02000000) value = 0;
+        else if (!local && address >= 0x08000000 && address < 0x0b000000) value = this.slot.emptySlot(cpu.id, address, width);
+        else if (nine && !local && this.headerBlock && address >= 0xffff0020 && address < 0xffff00bc) {
+            const at = address - 0xffff0000;
+            value = width === 32 ? this.headerBlock.getUint32(at, true) :
+                width === 16 ? this.headerBlock.getUint16(at, true) : this.headerBlock.getUint8(at);
+        } else if (!local && this.bios && (nine ? address >= 0xffff0000 && address < 0xffff1000 :
+            cpu.id === 7 && address < 0x4000)) {
+            const bios = this.bios[cpu.id], at = address & (bios.byteLength - 1);
+            if (cpu.dma !== undefined || (cpu.id === 7 && (cpu.pc >= 0x4000 ||
+                (at < this.bios7Limit && cpu.pc >= this.bios7Limit)))) value = 0xffffffff >>> (32 - width);
+            else value = width === 32 ? bios.getUint32(at, true) : width === 16 ? bios.getUint16(at, true) : bios.getUint8(at);
+        } else if (!local && !fetch && address >>> 24 === 4) value = this.mmio(cpu, address, width) >>> 0;
         else if (!local && videoAddress(address)) value = this.video.memory(cpu.id, address, width);
         else {
             const view = local ?? this.external(cpu.id, address, width);
@@ -227,7 +344,16 @@ export class Bus {
         if (address & (width / 8 - 1)) throw new Error("Unaligned write at " + hex(address));
         const value = width === 32 ? source >>> 0 : source & (width === 16 ? 0xffff : 0xff);
         const nine = cpu.id === 9 && cpu.dma === undefined;
+        if (nine && (this.headerBlock || this.bios) && address >= 0xffff0000 && address < 0xffff1000) {
+            this.record(cpu, "write", address, width, value);
+            return;
+        }
         const local = nine ? this.cp15.map(address, false, true, user || !!cpu.userMode) : undefined;
+        if (!local && ((address >= 0x08000000 && address < 0x0b000000) ||
+            (cpu.id === 9 && cpu.dma !== undefined && address < 0x02000000))) {
+            this.record(cpu, "write", address, width, value);
+            return;
+        }
         if (!local && address >>> 24 === 4) this.mmio(cpu, address, width, value);
         else if (!local && videoAddress(address)) this.video.memory(cpu.id, address, width, value);
         else {

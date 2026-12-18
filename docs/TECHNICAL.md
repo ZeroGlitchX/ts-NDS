@@ -55,7 +55,7 @@ Route engine A and B outputs through ARM9 `POWCNT1` at `0x04000304`. Bit 15 choo
 
 The preview packs the low ten controls in KEYINPUT order and places X/Y in host bits 10/11. Convert to active-low `KEYINPUT` at `0x04000130`. On ARM7 `EXTKEYIN` at `0x04000136`, X/Y occupy bits 0/1, pen down is active low on bit 6 and lid closed sets bit 7. The open, idle preview reports `0x03FF` and `0x007F`. Inspect `.handheld` data attributes `data-keyinput` and `data-extkeyin` while holding buttons. The one-piece preview keeps the emulated lid signal open.
 
-The bottom canvas gives integer LCD coordinates. An eventual SPI device must generate raw converter samples using firmware calibration. Preserve conversion latency, channel selection, pen release between reads and IRQ enable state. Validate center, corners, drag outside the glass and pen-up separately.
+The bottom canvas gives integer LCD coordinates. The [headless touch controller](#card-touch-and-clock) converts recorded LCD positions to raw SPI samples. Browser input remains independent until Milestone 7.
 
 ## First experiment
 
@@ -187,6 +187,52 @@ Hashes cover one 256 × 192 screen in row order, with each packed RGB666 sample 
 The [regression test](../tests/video.test.mjs) checks 384 HBlank writes across two frames. The sprite starts at X=120 on row 95 and continues at X=136 on row 96. Bank D captures engine A at offset `0x8000` and then becomes background memory. All 49,152 halfwords read back at `0x06028000` match the first lower LCD after conversion to RGB555 and setting bit 15. Separate tests cover short captures, wraparound, blended sources, delayed activation and FIFO transfers.
 
 **Accuracy limits** — These hashes and deadlines describe the model. No instrumented NTR-001 capture was available. The renderer samples a row at the ARM9 HBlank edge. Dot-level register changes, sprite fetch budgets, VRAM contention, precise FIFO request timing, LCD power transitions and some window edge cases still need hardware comparison. Texture mappings and the 3D input await Milestone 6. The browser continues to run the console preview independently of this headless experiment.
+
+## Milestone 4 verification
+
+### Three entry paths
+
+- `Machine.directEntry(image, trace)` keeps the minimal state used by the earlier processor and video probes. Software interrupts go to the CPU exception vectors.
+- `Machine.directBoot(image, options)` validates the two programs before copying either. It also supports ARM7 code crossing from the high shared WRAM mirror into private WRAM. Both processors start in ARM system mode with IRQ and FIQ masked (`CPSR = 0xDF`), PC, R12 and LR set to their respective entry points and POSTFLG set. ARM9 starts with 16 KiB of DTCM at `0x03000000` and 32 KiB of ITCM mirrored through the low 32 MiB. ARM9 DMA cannot access those CPU memories.
+- `Machine.firmwareBoot(image, system)` maps local 4 KiB ARM9 and 16 KiB ARM7 BIOS images, starts at `0xFFFF0000` and `0x00000000`, and exposes local firmware over SPI. It leaves card loading and exception handling to guest code. [Reset tests](../tests/boot.test.mjs) use synthetic vectors to check the first instruction, SWI entry and BIOS read restrictions. A full retail firmware boot and menu remain unverified.
+
+| Initial direct-boot stack | ARM9 | ARM7 |
+| --- | --- | --- |
+| Supervisor | `0x03003FC0` | `0x0380FFC0` |
+| IRQ | `0x03003F80` | `0x0380FF80` |
+| System | `0x03002F7C` | `0x0380FD80` |
+
+The [loader](../src/bus.ts) reserves the top 2 KiB of main RAM. It places synthetic chip IDs and card CRC fields at `0x027FF800` and `0x027FFC00`, a boot flag at `0x027FFC40`, user settings at `0x027FFC80` and the 512-byte card header at `0x027FFE00`. For direct-boot data comparisons, the ARM9 range `0xFFFF0020–0xFFFF00BB` mirrors bytes `0xC0–0x15B` of the supplied header. This read-only range provides no executable BIOS or independent authentication.
+
+The [direct-boot services](../src/services.ts) cover WaitByLoop (03), IntrWait and VBlankIntrWait (04–05), Halt (06), ARM7 Sleep (07), Div (09), CpuSet and CpuFastSet (0B–0C), Sqrt (0D), CRC16 (0E) and a debugger-absent reply (0F). The wait calls use a simplified enabled-pending mask and acknowledge matching interrupt flags. They do not reproduce the full BIOS interrupt-check protocol. Small original ARM routines save scratch registers and dispatch hardware IRQs through the guest pointers at DTCM + `0x3FFC` and `0x0380FFFC`, following the [GBATEK interrupt map](https://doc.kodewerx.org/documents/gbatek.html). A test returns from each guest handler into interrupted Thumb code. Unknown services stop with CPU, tick, PC, opcode and requested operation.
+
+For optional local tests, supply `--firmware` alone with a card to use the settings in direct boot. Add both BIOS files to start at reset. Keep these paths inside the ignored directories.
+
+```sh
+npm run boot -- --card roms/example.nds --firmware firmware/firmware.bin
+npm run boot -- --card roms/example.nds --firmware firmware/firmware.bin --bios9 bios/bios9.bin --bios7 bios/bios7.bin
+```
+
+### Card, touch and clock
+
+[Slot-1](../src/slot1.ts) models decoded header (00), dummy (9F), ID (90/B8) and data (B7) requests. EXMEMCNT grants the port to one CPU. Each word waits for the owner to read CARD_DATA_RD before scheduling another. DMA uses ARM9 timing 5 or ARM7 timing 2, with optional completion IRQ 19. [Card tests](../tests/slot1.test.mjs) cover ownership, gaps, address redirection, 4 KiB wrapping, trimmed data and the [empty Slot-2 bus](https://pcy.be/tmp/img/gbatek.pdf#page=139). [NitroFiles](../src/nitro.ts) checks filename, allocation and overlay tables and returns raw file extents for inspection. Guest software must read and interpret the bytes through Slot-1. Encrypted commands, overlay decompression by the host and save-device writes are outside this model.
+
+The [SPI controller](../src/spi.ts) times transfers, holds chip select across bytes and can issue completion IRQ 23. The pen uses the serial format and power control in [TI’s TSC2046 data sheet](https://www.ti.com/lit/ds/symlink/tsc2046.pdf#page=16). PENIRQ appears on EXTKEYIN bit 6. X and Y come from two calibration points, with synthetic pressure and no analog noise. Optional 256 or 512 KiB firmware is read-only. The loader checks both user-record CRCs and the seven-bit update counter, including rollover. Without firmware, the model supplies a generated calibration record. [GBATEK](https://doc.kodewerx.org/documents/gbatek.html) describes DS card ports, user settings, key inputs, SPI and the RTC.
+
+`machine.runTo(tick)` advances to a recorded timestamp. `machine.setInput({held, pen, closed})` applies the new state. Each CPU has its own KEYCNT and IRQ 12. Closing the lid changes the sensor, then guest software requests sleep. Both CPUs and the LCD pause. The [serial RTC](../src/rtc.ts) keeps running at 67,027,964 model ticks per second. Its default epoch is midnight UTC on 1 January 2000, with an optional `rtcSeconds` seed. [Peripheral tests](../tests/peripherals.test.mjs) exercise leap day, clock interrupts, power registers, pen release and wake. Opening the lid raises ARM7 IRQ 22.
+
+### Reproduction and results
+
+`npm run boot` runs a [generated card](../tests/boot.mjs) twice. [ARM9 code](../tests/bootCode.mjs) reads a 512-byte sector containing the allocation table and overlay record 7, follows file ID 0 to `tap.bin` at `0x9200`, then reads the second sector. DMA writes 256 words in all. ARM7 samples the stylus through SPI and sends positions through IPC. ARM9 plots (0, 0), (255, 0), (0, 191), (255, 191) and (128, 96) on the lower LCD before and after changing POWCNT1 in VBlank. The previous lower image becomes the upper image.
+
+| Lower LCD | SHA-256 of native RGB666 pixels in little-endian 32-bit words |
+| --- | --- |
+| Before swap | `c497c8ffad4ccb9104a1aeab4e7b5ca7f25e6aef5ae05726240c48ddab9ed492` |
+| After swap | `67e3cc792bb2be4e0657503b0e2e4fc5b08bee5ae2c9e29b399208175cb1282d` |
+
+The 22 timestamped inputs reproduced the recorded transfers, both LCDs and 59,682 suspended ticks. The test suite also repeats the run with a reversed X calibration. A [cache regression](../tests/memory.test.mjs) checks that a multi-register load stalled on a second cache line resumes at the first unfinished word even when it has already overwritten its base register.
+
+**Local startup sample** — All 28 local cards reached 100,000 ticks. With `npm run boot -- --library roms --ticks 1120380`, 24 reached the budget and four stopped on ARM7 sound control at `0x04000501`. The directory check reports each stop and exits unsuccessfully if any card stops early. These are bounded execution checks. They establish neither playability nor cycle accuracy. The model still needs retail measurements of bus waits, SPI, power and IRQ timing.
 
 ## Standby artwork verification
 

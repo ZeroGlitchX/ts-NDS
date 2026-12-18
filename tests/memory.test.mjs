@@ -153,3 +153,27 @@ test("write-through, instruction cache coherency and four-way dirty eviction", (
     bus.read(arm9, ram + 4096, 32);
     assert.equal(bus.peekWord(7, ram), 81);
 });
+
+test("stalled LDM resumes across cache lines even after loading its own base register", () => {
+    const events = [];
+    const m = Machine.directEntry(fixture({code9: [0xe8d00003], code7: [loop]}), e => events.push(e));
+    const {arm9, arm7, bus} = m;
+    const base = ram + 28;
+    caches(bus);
+    bus.write(arm7, base, 32, 0);
+    bus.write(arm7, base + 4, 32, 42);
+    bus.fetch(arm9);
+    bus.read(arm9, base, 32);
+    arm9.r[0] = base;
+    // ARM7 holds the external RAM bus until tick 2. Both the ARM9 fetch
+    // and the first data word hit their respective caches at tick 0.
+    bus.begin(arm7);
+    bus.read(arm7, ram, 32);
+    arm7.tick = bus.finish(0);
+    events.length = 0;
+    m.runUntil(() => arm9.pc !== main, 20);
+    assert.deepEqual([...arm9.r.slice(0, 2)], [0, 42]);
+    assert.deepEqual(events.filter(e => e.cpu === 9).map(e => [e.kind, e.address]), [
+        ["fetch", main], ["read", base], ["stall", base + 4], ["read", base + 4]
+    ]);
+});

@@ -2,7 +2,7 @@
 
 [Console preview](../README.md) · [Hardware references and experiments](TECHNICAL.md)
 
-**First playable profile** — One retail NTR-001 in DS mode, one Slot-1 card, open lid, one stylus, no wireless peer or Slot-2 peripheral. Use a generated dual-program test first. Direct entry will have documented initial registers and memory. Firmware boot is a separate path. DSi, 2DS and 3DS execution are outside this project.
+**First playable profile** — One retail NTR-001 in DS mode, one Slot-1 card, open lid, one stylus, no wireless peer or Slot-2 peripheral. Use a generated dual-program test first. Direct entry has documented initial registers and memory. Firmware boot is a separate path. DSi, 2DS and 3DS execution are outside this project.
 
 ## 0. Console and scope
 
@@ -46,12 +46,18 @@
 
 ## 4. Card boot and stylus
 
-- [ ] Implement the Slot-1 command interface, data-ready DMA, bus ownership, filesystem and overlay reads as requested by software. Add documented direct-boot services and a separate optional path for locally supplied firmware.
-- [ ] Implement ARM7 SPI, firmware calibration, pen IRQ, key IRQs, real-time clock, lid transitions and power state. Make unsupported services report the caller and operation.
+- [x] Implement the Slot-1 command interface, data-ready DMA, bus ownership, filesystem and overlay reads as requested by software. Add documented direct-boot services and a separate optional path for locally supplied firmware.
+- [x] Implement ARM7 SPI, firmware calibration, pen IRQ, key IRQs, real-time clock, lid transitions and power state. Make unsupported services report the caller and operation.
 
 **Exit check** — Start a generated program that reads a second data block and draws calibrated taps at four corners and center. Swap the display engines and confirm touches remain on the lower glass. Reproduce sleep and wake with recorded inputs.
 
+**Model checks passed** — [Milestone 4 verification](TECHNICAL.md#milestone-4-verification) covers both processors, card DMA, two sets of five stylus taps and a repeatable lid transition. Run `npm run boot` to repeat the test. The optional reset path has been checked with generated BIOS vectors only.
+
+- [ ] Compare card and SPI timing with a retail unit. Check the reset path with locally supplied system images. Encrypted card startup remains unsupported.
+
 ## 5. Stereo sound and microphone
+
+**Startup regression check** — Repeat `npm run boot -- --library roms --ticks 1120380` after adding ARM7 sound control. Four local cards currently stop reading the high byte of `SOUNDCNT` at `0x04000501`.
 
 - [ ] Implement channel timers, PCM, IMA ADPCM, PSG, noise, looping, panning, bias and both sound capture units. Use known samples for microphone tests. Make live microphone access opt-in.
 - [ ] Feed bounded stereo output to the browser. Separate sample generation from presentation rate.
