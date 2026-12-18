@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1248 1118" width="1248" height="1118" role="img" aria-labelledby="title desc">
   <title id="title">Inside ts-NDS</title>
-  <desc id="desc">The headless ARM9 and ARM7 cores share main RAM, exchange FIFO messages and have independent DMA, timer and interrupt controllers. Slot-1 supplies data by DMA. ARM7 reads the calibrated pen over SPI. Two 2D engines can swap LCDs while the sensor stays on the lower glass. Browser controls, two canvases, card inspection and the sound test work in the preview.</desc>
+  <desc id="desc">The headless ARM9 and ARM7 cores share main RAM, exchange FIFO messages and have independent DMA, timer and interrupt controllers. Slot-1 supplies data by DMA. ARM7 reads the calibrated pen over SPI. Two 2D engines can swap LCDs while the sensor stays on the lower glass. ARM7 controls 16 voices and two capture units. The browser preview tests the mixer, optional microphone input, controls, both canvases and card inspection.</desc>
   <defs>
     <linearGradient id="night" x2="1" y2=".3">
       <stop stop-color="#10233f"/><stop offset="1" stop-color="#235b93"/>
@@ -68,7 +68,7 @@
   </g>
   <text x="48" y="222" class="label">DS HARDWARE TARGET</text>
   <path d="M335 216H860" stroke="#cfd1e3" stroke-width="2"/>
-  <text x="1200" y="222" class="code" text-anchor="end">Milestone 4 · Card and stylus</text>
+  <text x="1200" y="222" class="code" text-anchor="end">Milestone 5 · Sound and mic</text>
   <g transform="translate(48 244)">
     <rect width="364" height="160" rx="16" fill="white" stroke="#d7d8e8" stroke-width="2"/>
     <path class="icon" transform="translate(23 22)" d="M1 4h26v21H1z M6 4v5h16V4 M6 25v-5h16v5 M10 21v4m4-4v4m4-4v4"/>
@@ -120,7 +120,7 @@
     <text x="66" y="46" class="heading">Sound and mic</text>
     <text x="23" y="82" class="body">16 voices, two capture units</text>
     <text x="23" y="108" class="body">PCM, ADPCM, PSG and noise</text>
-    <text x="23" y="139" class="code">ARM7 controls audio</text>
+    <text x="23" y="139" class="code">ARM7 · src/sound.ts</text>
     <path class="wire both" d="M182 -39v34"/>
   </g>
   <rect x="48" y="448" width="1152" height="98" rx="16" fill="#213956"/>
@@ -149,7 +149,7 @@
     <path class="wire" d="M182 -76v70"/>
     <rect width="364" height="104" rx="16" fill="#fff" stroke="#b9dcd8" stroke-width="2"/>
     <text x="182" y="42" class="host" text-anchor="middle">Web Audio</text>
-    <text x="182" y="75" class="body" text-anchor="middle">Stereo speaker test</text>
+    <text x="182" y="75" class="body" text-anchor="middle">Stereo test and mic meter</text>
   </g>
   <rect x="48" y="961" width="1152" height="109" rx="16" fill="#185350"/>
   <text x="76" y="1007" class="heading light">Browser storage</text>

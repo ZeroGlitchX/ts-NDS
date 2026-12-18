@@ -180,6 +180,11 @@ h1 em { color: var(--accent); font-style: normal; }
 #mute { display: grid; place-items: center; padding: 6px; margin: -6px; border-radius: 50%; }
 #mute[aria-pressed="true"] svg, #mute:hover svg { color: var(--accent); }
 #mute[aria-pressed="true"] .sound, #mute[aria-pressed="false"] .silent { display: none; }
+#mic-level { flex: 1; min-width: 0; height: 10px; background: transparent; border: 0; }
+#mic-level::-webkit-meter-bar { background: var(--track); border: none; height: 5px; }
+#mic-level::-webkit-meter-optimum-value { background: var(--accent); }
+#mic-level::-moz-meter-bar { background: var(--accent); }
+#mic-toggle[aria-pressed="true"] { color: var(--accent); }
 .volume input {
     appearance: none;
     min-width: 0;
@@ -322,15 +327,15 @@ kbd.held { background: #1857a2; border-color: #123867; color: white; box-shadow:
 @media (min-width: 1000px) and (max-height: 750px) {
     .settings { margin-block: 18px 12px; padding-block: 11px; gap: 6px; }
 }
-.state select, .state button, #clear, #sound-test, #pad-setup, .pad-footer button, #bindings button {
+.state select, .state button, #clear, #sound-test, #mic-toggle, #pad-setup, .pad-footer button, #bindings button {
     background: var(--key);
     border: 1px solid var(--edge);
     border-radius: 8px;
     box-shadow: 0 1.5px var(--shadow);
     font-weight: 600;
 }
-#clear, #sound-test, #pad-setup { flex: none; padding: 7px 11px; font-size: 13px; }
-#clear:enabled:hover, #sound-test:hover, #pad-setup:hover, #bindings button:hover, .pad-footer button:enabled:hover { color: var(--accent); }
+#clear, #sound-test, #mic-toggle, #pad-setup { flex: none; padding: 7px 11px; font-size: 13px; }
+#clear:enabled:hover, #sound-test:hover, #mic-toggle:hover, #pad-setup:hover, #bindings button:hover, .pad-footer button:enabled:hover { color: var(--accent); }
 dialog {
     box-sizing: border-box;
     width: min(446px, 94vw);

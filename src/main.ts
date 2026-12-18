@@ -1,3 +1,4 @@
+import { setupAudio } from "./audioControls.js";
 import { element, load, save } from "./dom.js";
 import { headerSize, inspectCard } from "./card.js";
 import { setupInput } from "./input.js";
@@ -58,73 +59,12 @@ for (const button of modes) {
 }
 
 const error = element("error");
-const volume = element<HTMLInputElement>("volume");
-const mute = element("mute");
-const soundTest = element<HTMLButtonElement>("sound-test");
-let context: AudioContext | undefined, gain: GainNode | undefined;
-let muted = load("mute") === "true";
-volume.value = load("volume") || "50";
-function audioControls() {
-    if (gain) gain.gain.value = muted ? 0 : volume.valueAsNumber / 100;
-    const level = volume.value + "%";
-    volume.style.setProperty("--level", level);
-    element("volume-level").textContent = level;
-    mute.setAttribute("aria-pressed", String(muted));
-    mute.title = mute.ariaLabel = muted ? "Unmute" : "Mute";
-}
-volume.oninput = () => {
-    muted = false;
-    save("mute", "false");
-    save("volume", volume.value);
-    audioControls();
-};
-mute.onclick = () => {
-    muted = !muted;
-    save("mute", String(muted));
-    audioControls();
-};
-audioControls();
-
 function report(message = "") {
     error.textContent = message;
     error.hidden = !message;
 }
 
-// Browser output check only. Game audio will come from the ARM7 sound hardware.
-soundTest.onclick = async () => {
-    soundTest.disabled = true;
-    soundTest.textContent = "…";
-    try {
-        context ??= new AudioContext();
-        const audio = context;
-        await audio.resume();
-        if (!gain) {
-            gain = audio.createGain();
-            gain.connect(audio.destination);
-        }
-        if (muted) mute.click();
-        audioControls();
-        const start = audio.currentTime;
-        for (const [i, frequency] of [523.25, 659.25, 783.99].entries()) {
-            const tone = audio.createOscillator(), envelope = audio.createGain();
-            const pan = audio.createStereoPanner(), t = start + i * .15;
-            tone.frequency.value = frequency;
-            pan.pan.value = (i - 1) * .85;
-            envelope.gain.setValueAtTime(0, t);
-            envelope.gain.linearRampToValueAtTime(.23, t + .01);
-            envelope.gain.exponentialRampToValueAtTime(.0001, t + .4);
-            tone.connect(envelope).connect(pan).connect(gain);
-            tone.start(t);
-            tone.stop(t + .41);
-        }
-        await new Promise(resolve => setTimeout(resolve, 730));
-    } catch {
-        report("Sound test unavailable. Check audio permissions for this page.");
-    } finally {
-        soundTest.textContent = "Test";
-        soundTest.disabled = false;
-    }
-};
+setupAudio(report);
 
 const picker = element<HTMLInputElement>("rom-file");
 const eject = element("eject");

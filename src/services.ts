@@ -26,6 +26,9 @@ export function service(cpu: Arm, number: number) {
             if (id !== 7) break;
             bus.peripherals.enterSleep();
             return 0;
+        case 8: // SoundBias
+            if (id !== 7) break;
+            return bus.sound.rampBias(cpu.tick, !!r[0], r[1]);
         case 9: { // Div
             const a = r[0] | 0, b = r[1] | 0;
             if (!b) throw new Error("BIOS Div by zero");

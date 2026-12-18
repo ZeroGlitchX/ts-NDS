@@ -57,12 +57,14 @@
 
 ## 5. Stereo sound and microphone
 
-**Startup regression check** — Repeat `npm run boot -- --library roms --ticks 1120380` after adding ARM7 sound control. Four local cards currently stop reading the high byte of `SOUNDCNT` at `0x04000501`.
-
-- [ ] Implement channel timers, PCM, IMA ADPCM, PSG, noise, looping, panning, bias and both sound capture units. Use known samples for microphone tests. Make live microphone access opt-in.
-- [ ] Feed bounded stereo output to the browser. Separate sample generation from presentation rate.
+- [x] Implement channel timers, PCM, IMA ADPCM, PSG, noise, looping, panning, bias and both sound capture units. Use known samples for microphone tests. Make live microphone access opt-in.
+- [x] Feed bounded stereo output to the browser. Separate sample generation from presentation rate.
 
 **Exit check** — Hash native samples and captured buffers, test one-shot and loop boundaries, then measure pause, resume, tab suspension and device-rate changes for stale audio.
+
+**Model checks passed** — [Milestone 5 verification](TECHNICAL.md#milestone-5-verification) records the native and captured audio hashes, microphone tests and queue measurements at 44.1 and 48 kHz. All 28 local cards reached 1,120,380 ticks. Twelve reached an unsupported Wi-Fi write in the extended two-frame check.
+
+- [ ] Compare sound and capture timing with a physical DS. Check speaker balance, live microphone levels and physical device switching.
 
 ## 6. Geometry and 3D composition
 

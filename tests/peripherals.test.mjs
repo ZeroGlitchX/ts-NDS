@@ -171,3 +171,25 @@ test("RTC wakes a sleeping machine while LCD, timers and CPUs keep their phase",
     assert.equal(b.io[9].flags, 8);
     assert.throws(() => m.runTo(0), /timestamp/);
 });
+
+test("microphone ADC samples only AUX, latches at the SPI edge and follows amplifier gain and clipping", () => {
+    const ticks = [];
+    let input = -0.25;
+    const bus = new Bus(undefined, { microphone: tick => { ticks.push(tick); return input; } });
+    const adc = (command = 0xe4) => {
+        const [, hi, lo] = packet(bus, 2, [command, 0, 0]);
+        return (hi << 5) | (lo >>> 3);
+    };
+    assert.equal(adc(), 1536);
+    assert.deepEqual(ticks, [128]);
+    packet(bus, 0, [3, 2]);
+    assert.equal(adc(), 0);
+    input = 0.5;
+    assert.equal(adc(), 4095);
+    assert.equal(adc(0xec), 4080);
+    packet(bus, 0, [2, 0]);
+    assert.equal(adc(), 2048);
+    adc(0x90);
+    assert.equal(ticks.length, 4);
+    assert.deepEqual(packet(new Bus(), 2, [0xe4, 0, 0]), [0, 64, 0]);
+});

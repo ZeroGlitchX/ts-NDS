@@ -50,6 +50,8 @@ export class Peripherals {
         this.checkWake();
     }
 
+    // POWCNT2 gates the internal speakers, not the channel or capture timers.
+    get speakers() { return !!(this.power & 1) && (this.spi.power[0] & 3) === 1; }
     get sleeping() { return this.sleep; }
     enterSleep() {
         this.sleep = true;

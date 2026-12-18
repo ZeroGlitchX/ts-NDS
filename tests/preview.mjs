@@ -1,3 +1,4 @@
+import { verifyAudio } from "./audioBrowser.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -286,6 +287,8 @@ try {
         assert.equal(output.split(standby).length - 1, 1, bundle + " must embed the original WebP once");
     }
     for (const file of ["index.html", "dist/ts-NDS.html"]) await verify(file);
+    await verifyAudio(browser, "index.html", 44100);
+    await verifyAudio(browser, "dist/ts-NDS.html", 48000);
     assert.deepEqual(await readFile("dist/ts-NDS.html"), await readFile("dist/app/index.html"));
 } finally {
     await browser.close();

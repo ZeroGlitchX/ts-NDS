@@ -1,8 +1,8 @@
 # ts-NDS · Nintendo DS
 
-**Milestone 4 · Card boot and stylus** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core boots a generated two-processor card, reads data through Slot-1 DMA and draws calibrated pen taps on the lower LCD. The browser still previews the console, stylus, controllers and card headers. **Browser gameplay is planned for Milestone 7.**
+**Milestone 5 · Stereo sound and microphone** for the original Nintendo DS (NTR-001), written in strict TypeScript. The headless core runs two processors, renders both screens, reads a generated card and mixes 16 sound channels. The browser previews the console, controls and card headers, plays a DS mixer test and offers an optional microphone level check. **Browser gameplay is planned for Milestone 7.**
 
-[Controls](#try-the-controls) · [Boot test](#check-card-boot-and-touch) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
+[Controls](#try-the-controls) · [Audio](#check-sound-and-microphone) · [Boot test](#check-card-boot-and-touch) · [Standby artwork](#standby-artwork) · [System diagram](#inside-ts-nds) · [Save progress](#save-progress) · [Milestones](docs/PLAN.md) · [Hardware references and experiments](docs/TECHNICAL.md)
 
 ![Silver upright ts-NDS with a continuous mountain and lake scene on two screens, front L and R buttons and a side panel](docs/console.jpg)
 
@@ -64,9 +64,17 @@ npm run boot -- --library roms --ticks 1120380
 
 See [boot profiles and limits](docs/TECHNICAL.md#milestone-4-verification) for the optional local BIOS and firmware paths, the supported services and the test results.
 
+## Check sound and microphone
+
+Select **Test** beside Volume to hear three notes move from left to right through the emulated mixer. The volume slider and mute button control playback.
+
+**Microphone → Enable** requests access for a local level meter. The microphone starts off each time. **Disable** or hide the page to release it. The meter never records or plays back your voice. If the browser blocks access over local HTTP, try HTTPS or localhost.
+
+Run `npm run sound` to check the [native stereo and two capture buffers](docs/TECHNICAL.md#milestone-5-verification) against known hashes. This test runs without a microphone or speakers.
+
 ## Try the controls
 
-Draw over the lake with a mouse, pen or finger. The stylus readout shows the last pixel touched, from (0, 0) to (255, 191). **Clear** restores the lake. Hold a button while drawing or slide across the D-pad for diagonal input. **Test** plays a short left-to-right browser chime. Pixel, Smooth and LCD affect both screens.
+Draw over the lake with a mouse, pen or finger. The stylus readout shows the last pixel touched, from (0, 0) to (255, 191). **Clear** restores the lake. Hold a button while drawing or slide across the D-pad for diagonal input. Pixel, Smooth and LCD affect both screens.
 
 | DS control | Keyboard | Standard pad using DS positions |
 | --- | --- | --- |
@@ -80,9 +88,9 @@ Press a button on the controller, then open **Gamepad → Set up**. Use automati
 
 ## Inside ts-NDS
 
-![ARM9 reads the card through DMA. ARM7 samples the pen through SPI and sends coordinates to ARM9 over IPC. The current preview inspects cards, samples controls and provides two browser canvases and a sound test.](assets/nds-architecture.svg)
+![ARM9 reads the card through DMA. ARM7 samples the pen through SPI and sends coordinates to ARM9 over IPC. The current preview inspects cards, samples controls and provides two browser canvases and a DS mixer test with an optional microphone meter.](assets/nds-architecture.svg)
 
-The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [headless machine](docs/TECHNICAL.md#processors-and-memory) models the two ARM versions, banked registers, ARM9 caches and protection, and separate timers, interrupts and DMA channels. The [video model](docs/TECHNICAL.md#milestone-3-verification) adds nine VRAM banks, two 2D engines, display capture and LCD interrupts. The [card interface](src/slot1.ts) delivers one word per data-ready event. [ARM7 peripherals](src/peripherals.ts) track the pen, buttons, lid, power and real-time clock. The diagram also shows planned hardware.
+The DS can send the main graphics engine to either physical display. The stylus stays with the lower LCD. The [hardware design](docs/TECHNICAL.md#display-and-input) keeps those two decisions independent. The [headless machine](docs/TECHNICAL.md#processors-and-memory) models the two ARM versions, banked registers, ARM9 caches and protection, and separate timers, interrupts and DMA channels. The [video model](docs/TECHNICAL.md#milestone-3-verification) adds nine VRAM banks, two 2D engines, display capture and LCD interrupts. The [card interface](src/slot1.ts) delivers one word per data-ready event. [ARM7 peripherals](src/peripherals.ts) track the pen, buttons, lid, power and real-time clock. The [audio model](src/sound.ts) clocks PCM, ADPCM, PSG, noise and two capture units. The diagram also shows planned hardware.
 
 ## Save progress
 
@@ -93,11 +101,12 @@ Today the browser remembers theme, display, volume, mute and controller settings
 | Command | What it checks |
 | --- | --- |
 | `npm run typecheck` | Strict browser build and a separate check without DOM types for the machine, header parser and input logic |
-| `npm test` | Build, CPU, IPC, timing, dual displays, card reads, boot, SPI, clock, input and gamepad profiles |
+| `npm test` | Build, CPU, IPC, timing, dual displays, card reads, boot, SPI, clock, audio, input and gamepad profiles |
 | `npm run trace` | Dual-program exchange and expected timeout with the sender disabled |
 | `npm run timing` | Shared RAM arbitration, IRQ delivery and DMA event order |
 | `npm run video` | Two native PNG pairs, screen hashes, HBlank transfers and capture readback |
 | `npm run boot` | Generated card reads, calibrated taps, LCD swap and lid replay |
+| `npm run sound` | Stereo and capture hashes across different scheduling intervals |
 | `npm run test:browser` | Both entry points offline using Playwright and installed Google Chrome |
 | `npm run verify` | Type checks, build, unit tests including the exchange and timing probes, then offline browser checks |
 | `npm run inspect -- path/to/library` | Optional read-only check of a file or a directory of local cards. Defaults to `roms/`. |

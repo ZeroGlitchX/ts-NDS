@@ -1,4 +1,5 @@
 import { irqInstruction } from "./services.js";
+import { Sound, type MicrophoneSource, type StereoSink } from "./sound.js";
 import { Slot1 } from "./slot1.js";
 import { Peripherals } from "./peripherals.js";
 import { Video } from "./video.js";
@@ -54,6 +55,8 @@ export const busy = Symbol("main RAM busy");
 export interface BootOptions {
     firmware?: Uint8Array;
     rtcSeconds?: number;
+    audio?: StereoSink;
+    microphone?: MicrophoneSource;
     trace?: Trace;
 }
 
@@ -69,6 +72,7 @@ export class Bus {
     readonly video = new Video(this.io);
     readonly slot = new Slot1(this.io);
     readonly peripherals: Peripherals;
+    readonly sound: Sound;
     private bios?: Record<CpuId, DataView>;
     private headerBlock?: DataView;
     private bios7Limit = 0;
@@ -95,7 +99,9 @@ export class Bus {
     private readonly private7 = new Ram(0x03800000, 64 * 1024);
 
     constructor(private readonly trace?: Trace, options: BootOptions = {}) {
+        this.sound = new Sound(this, options.audio);
         this.peripherals = new Peripherals(this.io, options.firmware, options.rtcSeconds);
+        this.peripherals.spi.microphone = options.microphone;
     }
 
     resetEntry(image: Uint8Array, system: SystemImages) {
@@ -186,13 +192,14 @@ export class Bus {
     get deadline() {
         const ports = this.peripherals;
         return Math.min(this.video.deadline, this.math.deadline, this.io[9].deadline, this.io[7].deadline,
-            this.slot.deadline, ports.spi.deadline, ports.rtc.deadline - ports.slept);
+            this.slot.deadline, this.sound.deadline, ports.spi.deadline, ports.rtc.deadline - ports.slept);
     }
 
     advance(tick: number) {
         const ports = this.peripherals;
         if (tick >= ports.rtc.deadline - ports.slept) ports.rtc.advance(tick + ports.slept);
         if (tick >= ports.spi.deadline) ports.spi.advance(tick);
+        if (tick >= this.sound.deadline) this.sound.advance(tick, ports.speakers);
         if (tick >= this.slot.deadline) this.slot.advance(tick);
         if (tick >= this.video.deadline) this.video.advance(tick);
         if (tick >= this.math.deadline) this.math.advance(tick);
@@ -241,6 +248,19 @@ export class Bus {
         return this.physical(id, address);
     }
 
+    // Sound hardware uses aligned words on the ARM7 side of the bus. Never
+    // invoke CPU I/O side effects or peek through the ARM9 data cache.
+    soundWord(address: number, value?: number) {
+        const bank = address >>> 24;
+        if (bank === 6) return this.video.memory(7, address, 32, value);
+        if (bank !== 2 && bank !== 3) return 0;
+        const view = this.physical(7, address);
+        const at = address & (view.byteLength - 1);
+        if (value === undefined) return view.getUint32(at, true);
+        view.setUint32(at, value, true);
+        return 0;
+    }
+
     // Debug reads see backing RAM, without taking a grant, touching caches or popping the FIFO.
     peekWord(cpu: CpuId, address: number) {
         if (address & 3) throw new Error("Unaligned word at " + hex(address));
@@ -259,6 +279,8 @@ export class Bus {
         } else if (reg === 0x130 || reg === 0x300 ||
             (id === 7 && (reg === 0x134 || reg === 0x138 || reg === 0x1c0 || reg === 0x304))) {
             word = this.peripherals.access(id, offset, width, cpu.tick, value);
+        } else if (id === 7 && reg >= 0x400 && reg <= 0x51c) {
+            word = this.sound.access(offset, width, cpu.tick, value);
         } else if (reg === 0x204 || (reg >= 0x1a0 && reg <= 0x1ac) || reg === 0x100010) {
             word = this.slot.access(id, offset, width, cpu.tick, value);
         } else if (id === 7 && reg === 0x308) {

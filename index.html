@@ -109,6 +109,14 @@
                     <output id="volume-level" for="volume">50%</output>
                     <button id="sound-test" type="button" aria-label="Test sound" title="Test sound">Test</button>
                 </div>
+                <div class="row microphone">
+                    <h2 id="mic-label">
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M9 22h6"/></svg>
+                        Microphone
+                    </h2>
+                    <meter id="mic-level" min="0" max="2048" value="0" aria-label="Microphone input level"></meter>
+                    <button id="mic-toggle" type="button" aria-pressed="false" aria-labelledby="mic-toggle mic-label">Enable</button>
+                </div>
                 <div class="row">
                     <h2 id="display-label">
                         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M8 22h8M12 18v4"/></svg>
@@ -166,7 +174,7 @@
         <div class="eyebrow"><i aria-hidden="true"></i>ts-NDS</div>
         <h2 id="help-title">Controls</h2>
         <p>This preview reads DS game card headers. Game execution, save states and in-game saves are still in development.</p>
-        <p>Draw on the lower screen with a finger, pen or mouse. Hold buttons or slide across the D-pad at the same time. Clear erases the drawing. Test plays a short stereo chime.</p>
+        <p>Draw on the lower screen with a finger, pen or mouse. Hold buttons or slide across the D-pad at the same time. Clear erases the drawing. Test plays a stereo chime through the DS mixer. Enable the microphone to check its level locally. Hiding the page turns it off.</p>
         <dl id="key-guide"></dl>
         <p>Connect a controller and press a button, then open <strong>Gamepad → Set up</strong>. DS positions use the right button for A and the lower button for B. Xbox labels match the letters on the pad. Use <strong>Test buttons</strong> to map a raw controller.</p>
         <form method="dialog" class="pad-footer"><button class="primary">Done</button></form>

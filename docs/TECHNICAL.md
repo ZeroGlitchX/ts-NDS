@@ -20,7 +20,7 @@ Use the following sources to separate product specifications, component behavior
 
 ## Preview boundary
 
-The browser uses [card inspection](../src/card.ts) and [button and stylus samples](../src/inputState.ts). The headless [machine](../src/machine.ts) runs the generated test separately in Node. The preview decodes [*Valley Lights*](../assets/standby.webp) once, draws the two halves at native resolution, then enables the stylus so Clear restores the lower half. The [host](../src/main.ts) supplies a stereo test through Web Audio. Neither operation advances machine time. The diagram in the README labels the target hardware separately from these preview features.
+The browser uses [card inspection](../src/card.ts) and [button and stylus samples](../src/inputState.ts). The headless [machine](../src/machine.ts) runs the generated test separately in Node. The preview decodes [*Valley Lights*](../assets/standby.webp) once, draws the two halves at native resolution, then enables the stylus so Clear restores the lower half. The [audio controls](../src/audioControls.ts) run a separate DS mixer test through Web Audio. Neither the preview nor its sound test advances a card session. The diagram in the README labels the target hardware separately from these preview features.
 
 [Controller profiles](../src/gamepads.ts) map browser button and axis codes to positive host bits. [Setup](../src/padSetup.ts) edits a draft until Apply. [Input](../src/input.ts) merges independent keyboard, pointer and gamepad sources so releasing one source leaves another held. [Stylus handling](../src/stylus.ts) accepts one owner until release, cancellation or focus loss. All settings use the `ts-nds:` prefix. A storage failure leaves the session usable.
 
@@ -232,7 +232,43 @@ The [SPI controller](../src/spi.ts) times transfers, holds chip select across by
 
 The 22 timestamped inputs reproduced the recorded transfers, both LCDs and 59,682 suspended ticks. The test suite also repeats the run with a reversed X calibration. A [cache regression](../tests/memory.test.mjs) checks that a multi-register load stalled on a second cache line resumes at the first unfinished word even when it has already overwritten its base register.
 
-**Local startup sample** — All 28 local cards reached 100,000 ticks. With `npm run boot -- --library roms --ticks 1120380`, 24 reached the budget and four stopped on ARM7 sound control at `0x04000501`. The directory check reports each stop and exits unsuccessfully if any card stops early. These are bounded execution checks. They establish neither playability nor cycle accuracy. The model still needs retail measurements of bus waits, SPI, power and IRQ timing.
+**Milestone 4 startup sample** — All 28 local cards reached 100,000 ticks. With `npm run boot -- --library roms --ticks 1120380`, 24 reached the budget and four stopped on ARM7 sound control at `0x04000501`. The directory check reports each stop and exits unsuccessfully if any card stops early. These are bounded execution checks. They establish neither playability nor cycle accuracy. The model still needs retail measurements of bus waits, SPI, power and IRQ timing.
+
+## Milestone 5 verification
+
+### ARM7 sound and capture
+
+The [sound model](../src/sound.ts) implements ARM7 channel and mixer registers from `0x04000400` through `0x0400051F`. The register map, channel startup behavior, fractional mixer precision and capture quirks follow the DS Sound sections in Martin Korth’s [GBATEK](https://fabiensanglard.net/another_world_polygons_GBA/gbatech.html). These are community hardware observations. The Nintendo manual linked above describes the speakers and microphone.
+
+- A channel clocks every `4 × (65536 − reload)` ARM9 ticks. The first three PCM periods are silent. IMA ADPCM takes eight more periods for the predictor and step index header, reads the low nibble first and restores both values on a loop. One-shot busy clears as the final sample starts. Hold can retain that sample.
+- Channels 8–13 can generate rectangular waves. Channels 14 and 15 have independent 15-bit noise generators. Both formats start with one silent period. Data from signed PCM8, PCM16 and ADPCM comes from aligned ARM7 memory words. The model reads backing memory independently of ARM9 cache contents.
+- A value of 127 selects full volume or hard right. The mixer retains fractional values through division, volume and panning. The left and right outputs can select the mix or bypass it with channels 1 and 3. Bias shifts the final signal before clipping to ten bits. ARM7 direct-boot SWI 08 steps the bias toward zero or 512.
+- Capture 0 uses channel 1’s timer and capture 1 uses channel 3’s timer. Either can write PCM8 or PCM16 independently of the DAC. Mixer capture uses the signal before master volume. The direct channel inputs reproduce the two-negative-input and wrapping-addition cases described in GBATEK. The system commits complete 32-bit words to RAM. POWCNT2 bit 0 gates the internal speakers while capture continues.
+- On a common timestamp, channel edges precede capture and output. The oscillator, capture and DAC clocks pause in sleep. A `Machine.directBoot` or `Machine.firmwareBoot` caller can pass `audio(left, right, tick)` to receive signed samples from −512 through 511 every 2,048 running ticks, about 32,728.498 Hz. Without a sink the machine still clocks channels and captures.
+
+### Microphone and browser playback
+
+Pass `microphone(tick)` as a boot option for deterministic mono input in the range −1 to 1. ARM7 SPI channel 6 samples this source on the command’s completion edge. Silence converts to 2048 in 12-bit mode. Amplifier enable and gain use power management registers 2 and 3. The four gain settings scale the input by 1, 2, 4 and 8 relative to the lowest setting. See [TI’s TSC2046 serial interface](https://www.ti.com/lit/ds/symlink/tsc2046.pdf#page=16) and [GBATEK’s DS touch controller and amplifier descriptions](https://doc.kodewerx.org/documents/gbatek.html). [SPI tests](../tests/peripherals.test.mjs) check the sampling tick, clipping, 8-bit conversion, mute and isolation from pen conversions.
+
+The browser’s **Test** button programs three PCM16 voices on a separate instance of the same mixer. [Web Audio output](../src/audio.ts) submits 512-frame stereo buffers at the model rate and lets the browser resample to the device rate. Up to four blocks, about 62.6 ms of sample data, can be scheduled. An overrun replaces old blocks with the newest one. Pausing stops and disconnects every pending source and drops any partial block.
+
+The [input meter](../src/audioControls.ts) requests the browser microphone only on **Enable**. No live stream is recorded, persisted, transmitted or monitored through the speakers. Cancelling a pending request releases any late grant. Hiding the page, leaving it, suspending audio or changing devices stops playback and releases the microphone. The meter uses the same ADC conversion as SPI. Connecting live input to a running card belongs to Milestone 7.
+
+### Reproduction and limits
+
+`npm run sound` executes a [five-voice fixture](../tests/sound.mjs) with different channel and capture periods. A single run and a run split at irregular timestamps produced these SHA-256 values. The [channel tests](../tests/sound.test.mjs) separately check expected samples, busy flags, loop points, signed values, routing, capture and guest ARM7 instructions.
+
+| Data | SHA-256 |
+| --- | --- |
+| 512 stereo frames, signed little-endian 16-bit containers, left first | `530f169e4bbc510a90e0ce63debd86cfb51dae1b85514cb77f1b6a7b9f8d896e` |
+| Capture 0, 1,024 PCM16 bytes | `39322de877ce10ad879dcaf8ed70a1902b8fa1106ac2390a319ac668e58170f8` |
+| Capture 1, 512 PCM8 bytes | `38cc85ccbb26c910c72d544c0d3b515cc88ede03a33e128f4c1f51ca8b2c18f3` |
+
+[Browser checks](../tests/audioBrowser.mjs) in offline Chrome ran the development page at 44,100 Hz and the standalone page at 48,000 Hz. Each scheduled 47 blocks with at most four outstanding. Zero remained after suspending the audio context, a simulated device change or a simulated hidden tab. Resuming left the scheduled block count unchanged. Permission denial, late grants and a synthetic media stream exercised microphone handling. [Queue tests](../tests/audio.test.mjs) also cover overruns and partial blocks.
+
+**Startup regression** — `npm run boot -- --library roms --ticks 1120380` reached the budget on all 28 cards, including the four previous ARM7 sound stops. At 2,240,760 ticks, 16 reached the budget and 12 stopped at `0x048080AE` (Wi-Fi transfer request). The [DS wireless register map](https://fabiensanglard.net/another_world_polygons_GBA/gbatech.html) identifies this port as W_TXREQ_SET. Wireless remains outside the first playable profile. These checks do not establish gameplay.
+
+**Accuracy limits** — The hashes measure reproducibility within this model. Physical NTR timing, amplifier behavior, capture FIFO latency, sample fetch contention, exact manual-mode behavior and bias ramp delays still need hardware comparison. The output represents the DAC sample stream and omits analog filtering and PWM carrier edges. Actual speakers, microphone quality and physical device switching need hands-on checks.
 
 ## Standby artwork verification
 

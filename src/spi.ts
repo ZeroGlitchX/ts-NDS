@@ -1,3 +1,4 @@
+import { microphoneAdc, type MicrophoneSource } from "./sound.js";
 import { crc16 } from "./card.js";
 import { merge, type CpuIo } from "./devices.js";
 import type { Point } from "./inputState.js";
@@ -79,6 +80,7 @@ export class Spi {
     private shift = 0;
     private penEnabled = true;
     pen?: Point;
+    microphone?: MicrophoneSource;
     readonly power = new Uint8Array([0x0d, 0, 1, 0]);
     deadline = Infinity;
 
@@ -91,7 +93,7 @@ export class Spi {
         this.index = this.shift = this.address = 0;
     }
 
-    private touch(value: number) {
+    private touch(value: number, tick: number) {
         const response = this.shift >>> 8;
         this.shift = (this.shift << 8) & 0xffff;
         if (value & 128) {
@@ -102,6 +104,10 @@ export class Spi {
             if (channel === 1) sample = pen ? this.firmware.y(pen.y) : 4095;
             if (channel === 3) sample = pen ? 1024 : 0;
             if (channel === 4) sample = pen ? 2048 : 4095;
+            if (channel === 6) {
+                const input = this.power[2] & 1 ? this.microphone?.(tick) ?? 0 : 0;
+                sample = microphoneAdc(input, this.power[3]);
+            }
             // One leading null bit, then the ADC result, with DOUT shifted MSB first.
             this.shift = (sample & (value & 8 ? 0xff0 : 0xfff)) << 3;
             this.penEnabled = !(value & 1);
@@ -109,8 +115,8 @@ export class Spi {
         return response;
     }
 
-    private exchange(value: number) {
-        if (this.selected === 2) return this.touch(value);
+    private exchange(value: number, tick: number) {
+        if (this.selected === 2) return this.touch(value, tick);
         if (!this.index++) {
             this.command = value;
             return 0;
@@ -152,9 +158,10 @@ export class Spi {
 
     advance(tick: number) {
         if (tick < this.deadline) return;
+        const edge = this.deadline;
         this.deadline = Infinity;
-        this.response = this.exchange(this.pending & 255);
-        if (this.control & 0x400) this.response |= this.exchange(this.pending >>> 8) << 8;
+        this.response = this.exchange(this.pending & 255, edge);
+        if (this.control & 0x400) this.response |= this.exchange(this.pending >>> 8, edge) << 8;
         if (!(this.control & 0x800)) this.deselect();
         if (this.control & 0x4000) this.io.raise(23);
     }

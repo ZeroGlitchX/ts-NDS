@@ -15,6 +15,7 @@
     "timing": "tsc && node scripts/timing.mjs",
     "video": "tsc && node scripts/video.mjs",
     "boot": "tsc && node scripts/boot.mjs",
+    "sound": "tsc && node scripts/sound.mjs",
     "verify": "npm run typecheck && npm test && node tests/preview.mjs"
   },
   "devDependencies": {
